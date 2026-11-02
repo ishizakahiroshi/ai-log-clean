@@ -10,9 +10,9 @@
  */
 
 import { parseArgs } from "node:util";
-import { readdir, stat, mkdir, rename, rm, rmdir, cp } from "node:fs/promises";
+import { readdir, stat, lstat, mkdir, mkdtemp, rename, link, rm, rmdir, cp } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { join, relative, dirname, basename, isAbsolute } from "node:path";
+import { join, relative, dirname, basename, isAbsolute, resolve } from "node:path";
 
 import { QUARANTINE_DIR, PROVIDERS } from "../config.mjs";
 import { walkFiles, formatSize } from "../utils/fs.mjs";
@@ -181,16 +181,100 @@ export function formatQuarantineList(batches) {
  * @param {string} dest
  */
 async function moveBack(source, dest, force = false) {
-  await ensureDestinationParent(dirname(dest), force);
+  const parentBackup = await ensureDestinationParent(dirname(dest), force);
   try {
-    await rename(source, dest);
+    await moveBackPrepared(source, dest, force);
+  } catch (err) {
+    if (parentBackup) await restoreParentBackup(parentBackup);
+    throw err;
+  }
+  if (parentBackup) await rm(parentBackup.backupDir, { recursive: true, force: true });
+}
+
+async function moveBackPrepared(source, dest, force) {
+  try {
+    if (force) await rename(source, dest);
+    else await installWithoutOverwrite(source, dest);
   } catch (err) {
     if (err && /** @type {{ code?: string }} */ (err).code === "EXDEV") {
-      await cp(source, dest, { recursive: true, force: false, errorOnExist: true });
-      await rm(source, { recursive: true, force: true });
+      // Copy to a private sibling first. A failed copy must neither leave a
+      // partial destination nor destroy the destination of a forced restore.
+      const stagingDir = await mkdtemp(join(dirname(dest), ".alc-restore-"));
+      const staged = join(stagingDir, "payload");
+      try {
+        await cp(source, staged, { recursive: true, force: false, errorOnExist: true });
+        await refuseLinkedAncestors(dest);
+        await installRestoredPath(staged, dest, force);
+        await rm(source, { recursive: true, force: true });
+      } finally {
+        await rm(stagingDir, { recursive: true, force: true });
+      }
+    } else if (force && existsSync(dest) && (await lstat(dest)).isDirectory()) {
+      // rename can replace files, but not a destination directory.
+      await refuseLinkedAncestors(dest);
+      await installRestoredPath(source, dest, force);
     } else {
       throw err;
     }
+  }
+}
+
+/** Restore walks regular files, so a hard link gives atomic no-clobber
+ * placement on the destination volume. rename alone can overwrite a file
+ * created after preflight. EXDEV is handled by staging on that volume. */
+async function installWithoutOverwrite(source, dest) {
+  if (!(await lstat(source)).isFile()) throw new Error("restore source is not a regular file");
+  await link(source, dest);
+  await rm(source, { force: true });
+}
+
+/** Keep an existing forced target available until replacement succeeds. */
+async function installRestoredPath(source, dest, force) {
+  if (!force) {
+    await installWithoutOverwrite(source, dest);
+    return;
+  }
+  if (!existsSync(dest)) {
+    await rename(source, dest);
+    return;
+  }
+  const backupDir = await mkdtemp(join(dirname(dest), ".alc-previous-"));
+  const backup = join(backupDir, "payload");
+  let cleanup = true;
+  try {
+    await rename(dest, backup);
+    try {
+      await rename(source, dest);
+    } catch (err) {
+      try {
+        await rename(backup, dest);
+      } catch {
+        // A concurrent destination change can also block rollback. Preserve
+        // the old content in the backup rather than deleting the only copy.
+        cleanup = false;
+      }
+      throw err;
+    }
+  } finally {
+    if (cleanup) await rm(backupDir, { recursive: true, force: true });
+  }
+}
+
+/** Lexical containment does not protect against existing symlinks/junctions.
+ * Inspect every ancestor, including the provider root and its parents. */
+async function refuseLinkedAncestors(path) {
+  let current = resolve(path);
+  while (true) {
+    try {
+      if ((await lstat(current)).isSymbolicLink()) {
+        throw new Error("restore path contains a symbolic link or junction");
+      }
+    } catch (err) {
+      if (!["ENOENT", "ENOTDIR"].includes(err?.code)) throw err;
+    }
+    const parent = dirname(current);
+    if (parent === current) return;
+    current = parent;
   }
 }
 
@@ -204,14 +288,45 @@ async function ensureDestinationParent(dir, force) {
     current = parent;
   }
 
+  let backup = null;
   if (existsSync(current)) {
     const s = await stat(current);
     if (!s.isDirectory()) {
       if (!force) throw new Error("destination parent is not a directory");
-      await rm(current, { recursive: true, force: true });
+      const backupDir = await mkdtemp(join(dirname(current), ".alc-parent-"));
+      backup = { backupDir, payload: join(backupDir, "payload"), original: current, dir };
+      try {
+        await rename(current, backup.payload);
+      } catch (err) {
+        await rmdir(backupDir);
+        throw err;
+      }
     }
   }
-  await mkdir(dir, { recursive: true, mode: 0o700 });
+  try {
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+  } catch (err) {
+    if (backup) await restoreParentBackup(backup);
+    throw err;
+  }
+  return backup;
+}
+
+/** Roll back only empty directories created in place of a parent file. If a
+ * concurrent writer populated one, preserve the backup instead of deleting it. */
+async function restoreParentBackup(backup) {
+  let current = backup.dir;
+  while (true) {
+    try {
+      await rmdir(current);
+    } catch (err) {
+      if (err?.code !== "ENOENT") return;
+    }
+    if (current === backup.original) break;
+    current = dirname(current);
+  }
+  await rename(backup.payload, backup.original);
+  await rmdir(backup.backupDir);
 }
 
 /**
@@ -318,6 +433,14 @@ export async function restoreFromQuarantine(opts) {
         continue;
       }
 
+      try {
+        await refuseLinkedAncestors(source);
+        await refuseLinkedAncestors(dest);
+      } catch {
+        failed += 1;
+        continue;
+      }
+
       if (existsSync(dest) && !force) {
         skipped += 1;
         continue;
@@ -339,12 +462,12 @@ export async function restoreFromQuarantine(opts) {
       }
 
       try {
-        if (existsSync(dest)) await rm(dest, { recursive: true, force: true });
         await moveBack(source, dest, force);
         restored += 1;
         bytes += size;
-      } catch {
-        failed += 1;
+      } catch (err) {
+        if (!force && err?.code === "EEXIST") skipped += 1;
+        else failed += 1;
       }
     }
   }

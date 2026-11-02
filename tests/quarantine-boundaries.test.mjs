@@ -1,0 +1,261 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join, dirname, resolve, relative, isAbsolute, basename } from "node:path";
+import { restoreFromQuarantine } from "../src/commands/quarantine.mjs";
+
+const date = "2026-07-10";
+const hash = (text) => createHash("sha256").update(text).digest("hex");
+
+async function removeFixtureRoot(root) {
+  const target = resolve(root);
+  const rel = relative(resolve(tmpdir()), target);
+  assert.ok(rel && !rel.startsWith("..") && !isAbsolute(rel));
+  assert.ok(basename(target).startsWith("alc-restore-boundary-"));
+  async function unlinkJunctions(dir) {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if ((await fs.lstat(path)).isSymbolicLink()) await fs.unlink(path);
+      else if (entry.isDirectory()) await unlinkJunctions(path);
+    }
+  }
+  await unlinkJunctions(target);
+  await fs.rm(target, { recursive: true, force: true });
+}
+
+async function fixture(t, rel = "session.jsonl") {
+  const root = await fs.mkdtemp(join(tmpdir(), "alc-restore-boundary-"));
+  t.after(async () => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    await removeFixtureRoot(root);
+  });
+  const quarantineRoot = join(root, "fake-home", ".ai-log-clean", "quarantine");
+  const source = join(quarantineRoot, date, "codex", rel);
+  await fs.mkdir(dirname(source), { recursive: true });
+  await fs.writeFile(source, "synthetic archived log");
+  const providerRoot = join(root, "fake-home", "sessions");
+  const outside = join(root, "outside-provider");
+  await fs.mkdir(outside);
+  const sentinel = join(outside, "sentinel.txt");
+  await fs.writeFile(sentinel, "synthetic unrelated data");
+  const sentinelHash = hash(await fs.readFile(sentinel));
+  return {
+    root, source, providerRoot, outside, sentinel, sentinelHash,
+    opts: { date, quarantineRoot, providerRoots: { codex: providerRoot } },
+  };
+}
+
+for (const mode of ["normal", "force", "dry-run"]) {
+  test(`restore refuses a destination ancestor junction (${mode})`, async (t) => {
+    const f = await fixture(t, join("redirect", "session.jsonl"));
+    await fs.mkdir(f.providerRoot);
+    await fs.symlink(f.outside, join(f.providerRoot, "redirect"), process.platform === "win32" ? "junction" : "dir");
+    const result = await restoreFromQuarantine({ ...f.opts, force: mode === "force", dryRun: mode === "dry-run" });
+    assert.equal(result.failed, 1);
+    assert.equal(result.restored, 0);
+    assert.equal(await fs.readFile(f.source, "utf8"), "synthetic archived log");
+    assert.equal(hash(await fs.readFile(f.sentinel)), f.sentinelHash);
+    await assert.rejects(fs.stat(join(f.outside, "session.jsonl")), { code: "ENOENT" });
+  });
+}
+
+test("restore refuses a provider root reached through a junction", async (t) => {
+  const f = await fixture(t);
+  await fs.symlink(f.outside, f.providerRoot, process.platform === "win32" ? "junction" : "dir");
+  const result = await restoreFromQuarantine(f.opts);
+  assert.equal(result.failed, 1);
+  assert.equal(result.restored, 0);
+  assert.equal(hash(await fs.readFile(f.sentinel)), f.sentinelHash);
+  assert.equal(await fs.readFile(f.source, "utf8"), "synthetic archived log");
+});
+
+for (const force of [false, true]) {
+  test(`failed cross-device copy preserves source and destination (force=${force})`, async (t) => {
+    const f = await fixture(t);
+    await fs.mkdir(f.providerRoot);
+    const dest = join(f.providerRoot, "session.jsonl");
+    if (force) await fs.writeFile(dest, "existing synthetic log");
+    const rename = fs.rename;
+    const link = fs.link;
+    let copied = false;
+    t.mock.method(fs, "link", async (from, to) => {
+      if (from === f.source) throw Object.assign(new Error("synthetic cross-device link"), { code: "EXDEV" });
+      return link(from, to);
+    });
+    t.mock.method(fs, "rename", async (from, to) => {
+      if (from === f.source) throw Object.assign(new Error("synthetic cross-device move"), { code: "EXDEV" });
+      return rename(from, to);
+    });
+    t.mock.method(fs, "cp", async (_source, target) => {
+      copied = true;
+      await fs.writeFile(target, "synthetic partial copy");
+      throw Object.assign(new Error("synthetic full disk"), { code: "ENOSPC" });
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    const result = await restoreFromQuarantine({ ...f.opts, force });
+    assert.equal(copied, true, "EXDEV copy branch must actually execute");
+    assert.equal(result.failed, 1);
+    assert.equal(result.restored, 0);
+    assert.equal(await fs.readFile(f.source, "utf8"), "synthetic archived log");
+    if (force) assert.equal(await fs.readFile(dest, "utf8"), "existing synthetic log");
+    else await assert.rejects(fs.stat(dest), { code: "ENOENT" });
+    assert.equal(hash(await fs.readFile(f.sentinel)), f.sentinelHash);
+    assert.deepEqual((await fs.readdir(f.providerRoot)).sort(), force ? ["session.jsonl"] : []);
+  });
+}
+
+for (const force of [false, true]) {
+  test(`completed cross-device restore installs full content (force=${force})`, async (t) => {
+    const f = await fixture(t);
+    await fs.mkdir(f.providerRoot);
+    const dest = join(f.providerRoot, "session.jsonl");
+    if (force) await fs.writeFile(dest, "existing synthetic log");
+    const rename = fs.rename;
+    const link = fs.link;
+    let crossedDevice = false;
+    t.mock.method(fs, "link", async (from, to) => {
+      if (from === f.source) {
+        crossedDevice = true;
+        throw Object.assign(new Error("synthetic cross-device link"), { code: "EXDEV" });
+      }
+      return link(from, to);
+    });
+    t.mock.method(fs, "rename", async (from, to) => {
+      if (from === f.source) {
+        crossedDevice = true;
+        throw Object.assign(new Error("synthetic cross-device move"), { code: "EXDEV" });
+      }
+      return rename(from, to);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    const result = await restoreFromQuarantine({ ...f.opts, force });
+    assert.equal(crossedDevice, true);
+    assert.equal(result.restored, 1);
+    assert.equal(result.failed, 0);
+    assert.equal(await fs.readFile(dest, "utf8"), "synthetic archived log");
+    await assert.rejects(fs.stat(f.source), { code: "ENOENT" });
+    assert.deepEqual(await fs.readdir(f.providerRoot), ["session.jsonl"]);
+    assert.equal(hash(await fs.readFile(f.sentinel)), f.sentinelHash);
+  });
+}
+
+for (const crossDevice of [false, true]) {
+  test(`no-force restore never overwrites a late destination (cross-device=${crossDevice})`, async (t) => {
+    const f = await fixture(t);
+    await fs.mkdir(f.providerRoot);
+    const dest = join(f.providerRoot, "session.jsonl");
+    const link = fs.link;
+    let injected = false;
+    t.mock.method(fs, "link", async (from, to) => {
+      if (crossDevice && from === f.source) {
+        throw Object.assign(new Error("synthetic cross-device link"), { code: "EXDEV" });
+      }
+      if (to === dest) {
+        injected = true;
+        await fs.writeFile(dest, "synthetic concurrent destination");
+      }
+      return link(from, to);
+    });
+    syncBuiltinESMExports();
+    const result = await restoreFromQuarantine(f.opts);
+    assert.equal(injected, true, "the atomic installation must actually face the race");
+    assert.equal(result.restored, 0);
+    assert.equal(result.failed, 0);
+    assert.equal(result.skipped, 1);
+    assert.equal(await fs.readFile(dest, "utf8"), "synthetic concurrent destination");
+    assert.equal(await fs.readFile(f.source, "utf8"), "synthetic archived log");
+    assert.equal(hash(await fs.readFile(f.sentinel)), f.sentinelHash);
+    assert.deepEqual(await fs.readdir(f.providerRoot), ["session.jsonl"]);
+  });
+}
+
+test("failed cross-device final rename restores the previous forced target", async (t) => {
+  const f = await fixture(t);
+  await fs.mkdir(f.providerRoot);
+  const dest = join(f.providerRoot, "session.jsonl");
+  await fs.writeFile(dest, "existing synthetic log");
+  const rename = fs.rename;
+  t.mock.method(fs, "rename", async (from, to) => {
+    if (from === f.source) throw Object.assign(new Error("synthetic cross-device move"), { code: "EXDEV" });
+    if (from.includes(".alc-restore-") && to === dest) {
+      throw Object.assign(new Error("synthetic install failure"), { code: "EACCES" });
+    }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const result = await restoreFromQuarantine({ ...f.opts, force: true });
+  assert.equal(result.failed, 1);
+  assert.equal(await fs.readFile(dest, "utf8"), "existing synthetic log");
+  assert.equal(await fs.readFile(f.source, "utf8"), "synthetic archived log");
+  assert.deepEqual(await fs.readdir(f.providerRoot), ["session.jsonl"]);
+  assert.equal(hash(await fs.readFile(f.sentinel)), f.sentinelHash);
+});
+
+test("restore rejects a linked ancestor above the provider root", async (t) => {
+  const f = await fixture(t);
+  const link = join(f.root, "redirect-parent");
+  await fs.symlink(f.outside, link, process.platform === "win32" ? "junction" : "dir");
+  const result = await restoreFromQuarantine({ ...f.opts, providerRoots: { codex: join(link, "sessions") } });
+  assert.equal(result.failed, 1);
+  assert.equal(await fs.readFile(f.source, "utf8"), "synthetic archived log");
+  assert.equal(hash(await fs.readFile(f.sentinel)), f.sentinelHash);
+  await assert.rejects(fs.stat(join(f.outside, "sessions")), { code: "ENOENT" });
+});
+
+test("forced restore replaces a destination directory only within the provider", async (t) => {
+  const f = await fixture(t);
+  const dest = join(f.providerRoot, "session.jsonl");
+  await fs.mkdir(dest, { recursive: true });
+  await fs.writeFile(join(dest, "previous.txt"), "synthetic previous directory");
+  const result = await restoreFromQuarantine({ ...f.opts, force: true });
+  assert.equal(result.restored, 1);
+  assert.equal(result.failed, 0);
+  assert.equal(await fs.readFile(dest, "utf8"), "synthetic archived log");
+  assert.equal(hash(await fs.readFile(f.sentinel)), f.sentinelHash);
+});
+
+test("forced dry-run preserves both colliding files", async (t) => {
+  const f = await fixture(t);
+  await fs.mkdir(f.providerRoot);
+  const dest = join(f.providerRoot, "session.jsonl");
+  await fs.writeFile(dest, "existing synthetic log");
+  const result = await restoreFromQuarantine({ ...f.opts, force: true, dryRun: true });
+  assert.equal(result.restored, 1);
+  assert.equal(await fs.readFile(dest, "utf8"), "existing synthetic log");
+  assert.equal(await fs.readFile(f.source, "utf8"), "synthetic archived log");
+  assert.equal(hash(await fs.readFile(f.sentinel)), f.sentinelHash);
+});
+
+for (const failure of ["rename", "copy"]) {
+test(`failed forced ${failure} preserves a colliding parent file`, async (t) => {
+  const f = await fixture(t, join("blocked", "session.jsonl"));
+  await fs.mkdir(f.providerRoot);
+  const blocker = join(f.providerRoot, "blocked");
+  await fs.writeFile(blocker, "existing synthetic parent file");
+  const rename = fs.rename;
+  t.mock.method(fs, "rename", async (from, to) => {
+    if (from === f.source) throw Object.assign(new Error("synthetic move failure"), { code: failure === "copy" ? "EXDEV" : "EACCES" });
+    return rename(from, to);
+  });
+  if (failure === "copy") {
+    t.mock.method(fs, "cp", async (_source, target) => {
+      await fs.writeFile(target, "synthetic partial copy");
+      throw Object.assign(new Error("synthetic full disk"), { code: "ENOSPC" });
+    });
+  }
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const result = await restoreFromQuarantine({ ...f.opts, force: true });
+  assert.equal(result.failed, 1);
+  assert.equal(await fs.readFile(blocker, "utf8"), "existing synthetic parent file");
+  assert.equal(await fs.readFile(f.source, "utf8"), "synthetic archived log");
+  assert.equal(hash(await fs.readFile(f.sentinel)), f.sentinelHash);
+});
+}
