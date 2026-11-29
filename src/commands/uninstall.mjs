@@ -8,15 +8,32 @@ import { rm } from "node:fs/promises";
 import { CONFIG_DIR } from "../config.mjs";
 import { currentScheduler } from "../scheduler/index.mjs";
 
-export async function run(argv) {
-  const { values } = parseArgs({
+/**
+ * Strict parse of `uninstall` options (`--purge=false` must not purge).
+ *
+ * @param {string[]} argv
+ */
+export function parseUninstallArgs(argv) {
+  return parseArgs({
     args: argv,
     options: {
       purge: { type: "boolean", default: false },
     },
-    strict: false,
+    strict: true,
     allowPositionals: false,
   });
+}
+
+export async function run(argv) {
+  let values;
+  try {
+    ({ values } = parseUninstallArgs(argv));
+  } catch (err) {
+    process.stderr.write(
+      `${err instanceof Error ? err.message : String(err)}\nSee 'ai-log-clean --help' for usage.\n`,
+    );
+    return 2;
+  }
 
   const scheduler = currentScheduler();
   let schedulerError = null;

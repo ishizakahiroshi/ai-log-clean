@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "0c4c83ab0f7e527c3f23019237ab4636245c659f",
+    "commit": "5b9a5fc9e63970a8051822fde507fcf7a4b8e6be",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 82,
-    "analyzed": 55,
+    "discovered": 83,
+    "analyzed": 56,
     "unresolved": 0,
     "unknown": 0,
     "unclaimed": 27,
@@ -1953,6 +1953,36 @@
         "summary": {
           "state": "none_observed",
           "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "tests/strict-args.test.mjs",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Option parsing must be strict: a value glued to a boolean flag"
         },
         "authentication": {
           "state": "not_configured"

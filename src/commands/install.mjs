@@ -13,8 +13,15 @@ import { parseArgs } from "node:util";
 import { currentScheduler } from "../scheduler/index.mjs";
 import { maybeBumpCleanupPeriodDays } from "../providers/claude-code-settings.mjs";
 
-export async function run(argv) {
-  const { values } = parseArgs({
+/**
+ * Strict parse of `install` options. Throws on an unknown flag and on a value
+ * attached to a boolean flag (`--delete=false` must not register a daily
+ * `--delete` job).
+ *
+ * @param {string[]} argv
+ */
+export function parseInstallArgs(argv) {
+  return parseArgs({
     args: argv,
     options: {
       at: { type: "string", default: "12:00" },
@@ -22,9 +29,21 @@ export async function run(argv) {
       yes: { type: "boolean", default: false },
       delete: { type: "boolean", default: false },
     },
-    strict: false,
+    strict: true,
     allowPositionals: false,
   });
+}
+
+export async function run(argv) {
+  let values;
+  try {
+    ({ values } = parseInstallArgs(argv));
+  } catch (err) {
+    process.stderr.write(
+      `${err instanceof Error ? err.message : String(err)}\nSee 'ai-log-clean --help' for usage.\n`,
+    );
+    return 2;
+  }
 
   const at = String(values.at);
   if (!isValidAt(at)) {

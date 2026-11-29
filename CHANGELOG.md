@@ -33,6 +33,16 @@ versions.
 - README archive wording matches implementation (no zip compression; empty
   parent dirs are left in place).
 
+### Fixed
+- Archive and `--delete` no longer follow a symlink / junction below a
+  provider's session directory. A provider directory that is itself a link
+  (for example moved to another drive) is still cleaned, and `quarantine
+  restore` now puts such entries back instead of refusing them. Restore
+  failures are reported by kind.
+- `run`, `install`, `uninstall` and `quarantine` reject unknown flags and
+  values on on/off flags with exit 2: `--delete=false` no longer turns
+  delete mode on, and a typo such as `--dryrun` no longer runs a real pass.
+
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).
 - secrets-scan layer 2/3 wiring (husky pre-commit + GitHub Actions backstop).

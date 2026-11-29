@@ -526,7 +526,8 @@ export async function run(argv) {
         "dry-run": { type: "boolean", default: false },
         force: { type: "boolean", default: false },
       },
-      strict: false,
+      // strict: a typo such as `prune --dryrun` must not run a real prune.
+      strict: true,
       allowPositionals: true,
     }));
   } catch (err) {
@@ -565,8 +566,8 @@ export async function run(argv) {
       return 2;
     }
 
-    const onlyProvider = values.provider ? String(values.provider) : null;
-    if (onlyProvider && !PROVIDERS.includes(onlyProvider)) {
+    const onlyProvider = values.provider !== undefined ? String(values.provider) : null;
+    if (onlyProvider !== null && !PROVIDERS.includes(onlyProvider)) {
       process.stderr.write(
         `--provider must be one of: ${PROVIDERS.join(", ")} (got ${JSON.stringify(onlyProvider)})\n`,
       );
