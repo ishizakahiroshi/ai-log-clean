@@ -114,6 +114,8 @@ enabled = true
 
 `npx -y github:ishizakahiroshi/ai-log-clean init` writes this template to `~/.ai-log-clean/config.toml`.
 
+`install --retention-days N` pins N into the scheduled job, which then overrides `[defaults] retention_days` on every run. Without `--retention-days`, the daily job reads `config.toml` each time. `doctor` shows a `Job` line when the registered job pins a value; re-run `install` without the flag to follow `config.toml` again.
+
 ## Distribution model
 
 `ai-log-clean` is **not published to npm**. Both `npx` and `bunx` accept GitHub specs (`github:owner/repo`), so installation is a single command that doesn't leave anything globally on your machine. `main` is the only release channel — push = ship.

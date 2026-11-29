@@ -4,6 +4,7 @@
  * Contract (all platforms):
  *   - Daily user-scope job (no admin / sudo / UAC)
  *   - Invokes: <npx> -y github:ishizakahiroshi/ai-log-clean run [--retention-days N] [--delete]
+ *     (--retention-days only when install was given one)
  *   - Recommended runner is always npx -y (bunx GitHub cache is sticky; see README)
  */
 
@@ -19,13 +20,30 @@ export const TASK_LABEL = "ai-log-clean";
 
 /**
  * Build the argv that follows `npx` for a scheduled `run`.
- * @param {{ retentionDays: number, delete?: boolean }} opts
+ * `--retention-days` is added only when install was given one; otherwise the
+ * daily run reads `[defaults] retention_days` from config.toml.
+ * @param {{ retentionDays?: number, delete?: boolean }} opts
  * @returns {string[]}
  */
-export function buildNpxRunArgs(opts) {
-  const args = ["-y", GITHUB_SPEC, "run", "--retention-days", String(opts.retentionDays)];
+export function buildNpxRunArgs(opts = {}) {
+  const args = ["-y", GITHUB_SPEC, "run"];
+  if (opts.retentionDays !== undefined && opts.retentionDays !== null) {
+    args.push("--retention-days", String(opts.retentionDays));
+  }
   if (opts.delete) args.push("--delete");
   return args;
+}
+
+/**
+ * The N of a `--retention-days N` pinned in a registered job (run.ps1,
+ * LaunchAgent plist or systemd unit text), or null when none is pinned.
+ * @param {string | null | undefined} jobText
+ * @returns {number | null}
+ */
+export function jobPinnedRetention(jobText) {
+  if (!jobText) return null;
+  const m = String(jobText).match(/--retention-days(?:[\s'",=]|<\/?string>)*(\d+)/);
+  return m ? Number.parseInt(m[1], 10) : null;
 }
 
 /**

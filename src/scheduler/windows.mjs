@@ -6,7 +6,7 @@
  *   Action    : wscript.exe "<install-dir>\run-hidden.vbs" "<install-dir>\run.ps1"
  *
  * run.ps1 (generated at install) invokes:
- *   <absolute-npx.cmd> -y github:ishizakahiroshi/ai-log-clean run --retention-days N [--delete]
+ *   <absolute-npx.cmd> -y github:ishizakahiroshi/ai-log-clean run [--retention-days N] [--delete]
  *
  * Bundled assets/run-hidden.vbs is copied to %LOCALAPPDATA%\ai-log-clean\ so the
  * task does not depend on the npx cache directory layout.
@@ -258,4 +258,13 @@ export async function readInstalledRunPs1() {
   const { ps1 } = installPaths();
   if (!existsSync(ps1)) return null;
   return readFile(ps1, "utf8");
+}
+
+/** Text of the registered job command (run.ps1), or null if absent. */
+export async function readRegisteredJob() {
+  try {
+    return await readInstalledRunPs1();
+  } catch {
+    return null;
+  }
 }

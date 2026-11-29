@@ -9,7 +9,7 @@
  * Output is captured to ~/.ai-log-clean/cleanup.log.
  */
 
-import { mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -146,4 +146,13 @@ export async function status() {
     lastRun: null,
     lastExitCode,
   };
+}
+
+/** Text of the registered job (LaunchAgent plist), or null if absent. */
+export async function readRegisteredJob() {
+  try {
+    return await readFile(plistPath(), "utf8");
+  } catch {
+    return null;
+  }
 }

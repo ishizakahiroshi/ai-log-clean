@@ -1,7 +1,9 @@
 /**
  * `install` subcommand: register a daily user-scope scheduled job.
  *
- * Defaults: --at 12:00, --retention-days 60, archive-only (no --delete).
+ * Defaults: --at 12:00, archive-only (no --delete). --retention-days has no
+ * default: without it the job pins nothing and each daily run uses
+ * config.toml ([defaults] retention_days, 60 when unset).
  * Idempotency: re-running `install` always replaces any existing registration
  * without prompting.
  *
@@ -10,6 +12,7 @@
  */
 
 import { parseArgs } from "node:util";
+import { loadConfig, effectiveRetentionDays } from "../config.mjs";
 import { currentScheduler } from "../scheduler/index.mjs";
 import { maybeBumpCleanupPeriodDays } from "../providers/claude-code-settings.mjs";
 
@@ -25,7 +28,7 @@ export function parseInstallArgs(argv) {
     args: argv,
     options: {
       at: { type: "string", default: "12:00" },
-      "retention-days": { type: "string", default: "60" },
+      "retention-days": { type: "string" },
       yes: { type: "boolean", default: false },
       delete: { type: "boolean", default: false },
     },
@@ -50,17 +53,36 @@ export async function run(argv) {
     process.stderr.write(`--at must be HH:MM in 24h clock (got ${JSON.stringify(at)})\n`);
     return 2;
   }
-  const retentionDays = Number.parseInt(String(values["retention-days"]), 10);
-  if (!Number.isFinite(retentionDays) || retentionDays < 1) {
-    process.stderr.write(`--retention-days must be a positive integer\n`);
+  let cfg = null;
+  let cfgError = null;
+  try {
+    cfg = await loadConfig();
+  } catch (err) {
+    cfgError = err;
+  }
+
+  let plan;
+  try {
+    plan = planInstallRetention({ flag: values["retention-days"], cfg });
+  } catch (err) {
+    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     return 2;
+  }
+  const { jobRetentionDays, claudeRetentionDays } = plan;
+  if (cfgError) {
+    process.stderr.write(
+      `config.toml: ${cfgError instanceof Error ? cfgError.message : String(cfgError)}\n`,
+    );
   }
 
   // Claude Code settings bump (before scheduler so a declined/failed bump
   // still leaves a consistent message order; scheduler is the heavier step).
+  // Without a readable retention (bad config.toml and no flag) there is
+  // nothing to compare against, so the bump check is skipped.
   try {
+    if (claudeRetentionDays === null) throw new Error("retention unknown (config.toml unreadable)");
     const bump = await maybeBumpCleanupPeriodDays({
-      retentionDays,
+      retentionDays: claudeRetentionDays,
       yes: Boolean(values.yes),
     });
     if (bump.action === "updated") {
@@ -73,7 +95,7 @@ export async function run(argv) {
       );
     } else if (bump.reason === "non-interactive-without-yes") {
       process.stdout.write(
-        `claude: cleanupPeriodDays=${bump.from} is shorter than retention=${retentionDays}; re-run with --yes to bump, or edit ~/.claude/settings.json\n`,
+        `claude: cleanupPeriodDays=${bump.from} is shorter than retention=${claudeRetentionDays}; re-run with --yes to bump, or edit ~/.claude/settings.json\n`,
       );
     }
     // already-sufficient / no-settings-file: silent
@@ -87,7 +109,7 @@ export async function run(argv) {
   const scheduler = currentScheduler();
   await scheduler.install({
     at: normalizeAt(at),
-    retentionDays,
+    retentionDays: jobRetentionDays,
     delete: Boolean(values.delete),
     interactive: !values.yes,
   });
@@ -95,7 +117,8 @@ export async function run(argv) {
   process.stdout.write(
     formatInstallSuccess({
       at: normalizeAt(at),
-      retentionDays,
+      retentionDays: jobRetentionDays ?? cfg?.defaults?.retentionDays ?? null,
+      retentionFromConfig: jobRetentionDays === undefined,
       deleteMode: Boolean(values.delete),
     }),
   );
@@ -103,16 +126,47 @@ export async function run(argv) {
 }
 
 /**
+ * Decide what install bakes into the job and what Claude Code's
+ * cleanupPeriodDays is compared against.
+ *
+ *  - `--retention-days N` given → the job pins N (and Claude is compared to N).
+ *  - not given → the job pins nothing, so every daily run reads
+ *    config.toml; Claude is compared to the claude_code retention the run
+ *    will actually use (provider override, else [defaults]).
+ *
+ * @param {{ flag: string | undefined, cfg: object | null }} opts
+ * @returns {{ jobRetentionDays: number | undefined, claudeRetentionDays: number | null }}
+ */
+export function planInstallRetention({ flag, cfg }) {
+  if (flag !== undefined) {
+    const s = String(flag).trim();
+    const n = /^\d+$/.test(s) ? Number.parseInt(s, 10) : Number.NaN;
+    if (!Number.isFinite(n) || n < 1) {
+      throw new Error("--retention-days must be a positive integer");
+    }
+    return { jobRetentionDays: n, claudeRetentionDays: n };
+  }
+  return {
+    jobRetentionDays: undefined,
+    claudeRetentionDays: cfg ? effectiveRetentionDays(cfg, "claude_code") : null,
+  };
+}
+
+/**
  * Success-only install guide (P4). Not printed on validation or scheduler failure.
  *
- * @param {{ at: string, retentionDays: number, deleteMode?: boolean }} opts
+ * @param {{ at: string, retentionDays: number | null, retentionFromConfig?: boolean, deleteMode?: boolean }} opts
  * @returns {string}
  */
-export function formatInstallSuccess({ at, retentionDays, deleteMode = false }) {
+export function formatInstallSuccess({ at, retentionDays, retentionFromConfig = false, deleteMode = false }) {
   const mode = deleteMode ? "delete" : "archive (not delete)";
   const run = "npx -y github:ishizakahiroshi/ai-log-clean";
+  let retention;
+  if (!retentionFromConfig) retention = `retention ${retentionDays}d`;
+  else if (retentionDays == null) retention = "retention from config.toml";
+  else retention = `retention ${retentionDays}d (config.toml)`;
   return [
-    `Installed  daily at ${at} · retention ${retentionDays}d · ${mode}`,
+    `Installed  daily at ${at} · ${retention} · ${mode}`,
     ``,
     `  status   ${run} status`,
     `  try now  ${run} --dry-run`,

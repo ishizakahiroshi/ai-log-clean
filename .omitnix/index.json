@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "5b9a5fc9e63970a8051822fde507fcf7a4b8e6be",
+    "commit": "43b7cc8df7ca9dec2c16e6ff9dbca67595354ac8",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 83,
-    "analyzed": 56,
+    "discovered": 84,
+    "analyzed": 57,
     "unresolved": 0,
     "unknown": 0,
     "unclaimed": 27,
@@ -1893,6 +1893,36 @@
         "summary": {
           "state": "value",
           "value": "many-ai-cli provider scope tests."
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "tests/install-retention.test.mjs",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "install must not bake a retention into the daily job unless the user asked"
         },
         "authentication": {
           "state": "not_configured"

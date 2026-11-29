@@ -42,6 +42,10 @@ versions.
 - `run`, `install`, `uninstall` and `quarantine` reject unknown flags and
   values on on/off flags with exit 2: `--delete=false` no longer turns
   delete mode on, and a typo such as `--dryrun` no longer runs a real pass.
+- `install` no longer bakes `--retention-days 60` into the scheduled job when
+  the flag is not given, so `[defaults] retention_days` in `config.toml`
+  takes effect. Jobs registered by an older `install` keep the pinned value
+  until `install` is re-run; `doctor` shows a `Job` line for them.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).

@@ -2,7 +2,7 @@
 import { loadConfig, PROVIDERS } from "../config.mjs";
 import { PROVIDER_REGISTRY } from "../providers/index.mjs";
 import { currentScheduler } from "../scheduler/index.mjs";
-import { resolveNpxPath, GITHUB_SPEC } from "../scheduler/common.mjs";
+import { resolveNpxPath, GITHUB_SPEC, jobPinnedRetention } from "../scheduler/common.mjs";
 import { readLastRun } from "../utils/last-run.mjs";
 import { readClaudeSettings } from "../providers/claude-code-settings.mjs";
 import { providerPolicy } from "../utils/provider-policy.mjs";
@@ -89,6 +89,27 @@ export function checkSchedule(schedule = {}) {
     label: "Schedule",
     status: "ok",
     detail: "installed · enabled",
+  };
+}
+
+/**
+ * A job registered by an older install pins `--retention-days N`, which
+ * overrides config.toml [defaults] retention_days on every daily run.
+ * Returns one informational row, or null when nothing is pinned.
+ *
+ * @param {{ installed?: boolean, jobText?: string | null, configRetentionDays?: number | null }} opts
+ */
+export function checkJobRetention({ installed = false, jobText = null, configRetentionDays = null } = {}) {
+  if (!installed) return null;
+  const pinned = jobPinnedRetention(jobText);
+  if (pinned === null) return null;
+  const cfgPart =
+    configRetentionDays != null ? ` (config.toml default ${configRetentionDays}d is not used)` : "";
+  return {
+    id: "jobRetention",
+    label: "Job",
+    status: "--",
+    detail: `scheduled run pins --retention-days ${pinned}${cfgPart}; re-run install without --retention-days to follow config.toml`,
   };
 }
 
@@ -270,6 +291,22 @@ export async function run(_argv) {
     configErr = err;
   }
   results.push(checkConfig({ ok: configOk, error: configErr }));
+
+  let jobText = null;
+  try {
+    const scheduler = currentScheduler();
+    if (typeof scheduler.readRegisteredJob === "function") {
+      jobText = await scheduler.readRegisteredJob();
+    }
+  } catch {
+    jobText = null;
+  }
+  const jobRetention = checkJobRetention({
+    installed: Boolean(schedule.installed),
+    jobText,
+    configRetentionDays: cfg?.defaults?.retentionDays ?? null,
+  });
+  if (jobRetention) results.push(jobRetention);
 
   let claudeInfo = null;
   let claudeError = null;

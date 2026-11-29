@@ -10,7 +10,7 @@
  * `loginctl enable-linger` ourselves.
  */
 
-import { mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -179,6 +179,15 @@ export async function status() {
     lastRun,
     lastExitCode,
   };
+}
+
+/** Text of the registered job (systemd service unit), or null if absent. */
+export async function readRegisteredJob() {
+  try {
+    return await readFile(servicePath(), "utf8");
+  } catch {
+    return null;
+  }
 }
 
 /**

@@ -112,6 +112,8 @@ enabled = true
 
 `npx -y github:ishizakahiroshi/ai-log-clean init` でこの雛形が `~/.ai-log-clean/config.toml` に書き出されます。
 
+`install --retention-days N` を付けると N が毎日のジョブに固定され、`[defaults] retention_days` より優先されます。付けなければ、毎日のジョブは毎回 `config.toml` を読みます。登録済みのジョブが値を固定していると `doctor` に `Job` の行が出ます。`config.toml` に従わせるには、`--retention-days` を付けずに `install` をやり直してください。
+
 ## 配布モデル
 
 `ai-log-clean` は **npm registry に publish していません**。`npx` / `bunx` ともに GitHub spec（`github:owner/repo`）を受け取れるので、1 コマンドで実行でき、PC 上にグローバルインストール物が残りません。リリースチャネルは `main` ブランチ 1 本のみ。push = 配布です。
