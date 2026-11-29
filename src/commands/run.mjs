@@ -28,7 +28,7 @@ import {
 import { PROVIDER_REGISTRY } from "../providers/index.mjs";
 import {
   moveToQuarantine,
-  removePath,
+  removeWithinRoot,
   formatSize,
   todayStamp,
 } from "../utils/fs.mjs";
@@ -319,7 +319,7 @@ export async function run(argv) {
           }
           try {
             if (deleteMode) {
-              await removePath(c.path);
+              await removeWithinRoot({ source: c.path, sourceRoot: c.root });
             } else {
               await moveToQuarantine({
                 source: c.path,

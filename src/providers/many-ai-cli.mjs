@@ -23,6 +23,7 @@
  */
 
 import { existsSync } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, basename } from "node:path";
 import { walkFiles, listSessionDirs, dirStats, safeStat } from "../utils/fs.mjs";
@@ -58,13 +59,28 @@ const VENDOR_SCOPES = {
   },
 };
 
-/** Yield {dir, scope} for every <vendor>/<profile>/<subdir> that exists. */
+/** A real directory, not a symlink / junction (lstat does not follow links). */
+async function isPlainDirectory(path) {
+  try {
+    return (await lstat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Yield {dir, scope} for every <vendor>/<profile>/<subdir> that exists as a
+ * real directory. A linked vendor dir or subdir would let the scan list a
+ * tree outside the profile, so it is skipped rather than followed.
+ */
 async function* scopeDirs() {
   const root = sessionsDir();
   for (const [vendor, scope] of Object.entries(VENDOR_SCOPES)) {
-    for (const profileDir of await listSessionDirs(join(root, vendor), 1)) {
+    const vendorDir = join(root, vendor);
+    if (!(await isPlainDirectory(vendorDir))) continue;
+    for (const profileDir of await listSessionDirs(vendorDir, 1)) {
       const dir = join(profileDir, scope.subdir);
-      if (!existsSync(dir)) continue;
+      if (!(await isPlainDirectory(dir))) continue;
       yield { dir, scope };
     }
   }

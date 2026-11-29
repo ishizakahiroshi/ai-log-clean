@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "98fdf22ba31ae987ec1ffde57987124c6255c42c",
+    "commit": "0c4c83ab0f7e527c3f23019237ab4636245c659f",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,11 +138,11 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 81,
-    "analyzed": 53,
+    "discovered": 82,
+    "analyzed": 55,
     "unresolved": 0,
     "unknown": 0,
-    "unclaimed": 28,
+    "unclaimed": 27,
     "skipped_by_config": 0
   },
   "files": [
@@ -180,11 +180,30 @@
     },
     {
       "path": ".husky/pre-commit",
-      "adapter": null,
-      "status": "unclaimed",
-      "fields": {},
-      "unresolved": [],
-      "reason": "no adapter claims '(no extension)'"
+      "adapter": "shell",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "doxguard prerelease opt-in begin"
+        },
+        "authentication": {
+          "state": "out_of_scope"
+        },
+        "authorization": {
+          "state": "out_of_scope"
+        },
+        "reads": {
+          "state": "out_of_scope"
+        },
+        "writes": {
+          "state": "out_of_scope"
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
     },
     {
       "path": "AGENTS.md",
@@ -1874,6 +1893,36 @@
         "summary": {
           "state": "value",
           "value": "many-ai-cli provider scope tests."
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "tests/link-boundaries.test.mjs",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Archive / delete must stop at the same link boundary that restore uses:"
         },
         "authentication": {
           "state": "not_configured"

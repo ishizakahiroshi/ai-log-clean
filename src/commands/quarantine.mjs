@@ -12,10 +12,16 @@
 import { parseArgs } from "node:util";
 import { readdir, stat, lstat, mkdir, mkdtemp, rename, link, rm, rmdir, cp } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { join, relative, dirname, basename, isAbsolute, resolve } from "node:path";
+import { join, relative, dirname, basename, isAbsolute } from "node:path";
 
 import { QUARANTINE_DIR, PROVIDERS } from "../config.mjs";
-import { walkFiles, formatSize } from "../utils/fs.mjs";
+import {
+  walkFiles,
+  formatSize,
+  assertNoLinksBelowRoot,
+  assertRealpathInside,
+  PathBoundaryError,
+} from "../utils/fs.mjs";
 import {
   QUARANTINE_RETENTION_DAYS,
   pruneQuarantine,
@@ -180,10 +186,13 @@ export function formatQuarantineList(batches) {
  * @param {string} source
  * @param {string} dest
  */
-async function moveBack(source, dest, force = false) {
+async function moveBack(source, dest, sourceRoot, force = false) {
   const parentBackup = await ensureDestinationParent(dirname(dest), force);
   try {
-    await moveBackPrepared(source, dest, force);
+    // Parents may have been created just now: re-check right before writing.
+    await assertNoLinksBelowRoot(dest, sourceRoot);
+    await assertRealpathInside(dirname(dest), sourceRoot, { allowEqual: true });
+    await moveBackPrepared(source, dest, sourceRoot, force);
   } catch (err) {
     if (parentBackup) await restoreParentBackup(parentBackup);
     throw err;
@@ -191,7 +200,7 @@ async function moveBack(source, dest, force = false) {
   if (parentBackup) await rm(parentBackup.backupDir, { recursive: true, force: true });
 }
 
-async function moveBackPrepared(source, dest, force) {
+async function moveBackPrepared(source, dest, sourceRoot, force) {
   try {
     if (force) await rename(source, dest);
     else await installWithoutOverwrite(source, dest);
@@ -203,7 +212,7 @@ async function moveBackPrepared(source, dest, force) {
       const staged = join(stagingDir, "payload");
       try {
         await cp(source, staged, { recursive: true, force: false, errorOnExist: true });
-        await refuseLinkedAncestors(dest);
+        await assertNoLinksBelowRoot(dest, sourceRoot);
         await installRestoredPath(staged, dest, force);
         await rm(source, { recursive: true, force: true });
       } finally {
@@ -211,7 +220,7 @@ async function moveBackPrepared(source, dest, force) {
       }
     } else if (force && existsSync(dest) && (await lstat(dest)).isDirectory()) {
       // rename can replace files, but not a destination directory.
-      await refuseLinkedAncestors(dest);
+      await assertNoLinksBelowRoot(dest, sourceRoot);
       await installRestoredPath(source, dest, force);
     } else {
       throw err;
@@ -260,22 +269,11 @@ async function installRestoredPath(source, dest, force) {
   }
 }
 
-/** Lexical containment does not protect against existing symlinks/junctions.
- * Inspect every ancestor, including the provider root and its parents. */
-async function refuseLinkedAncestors(path) {
-  let current = resolve(path);
-  while (true) {
-    try {
-      if ((await lstat(current)).isSymbolicLink()) {
-        throw new Error("restore path contains a symbolic link or junction");
-      }
-    } catch (err) {
-      if (!["ENOENT", "ENOTDIR"].includes(err?.code)) throw err;
-    }
-    const parent = dirname(current);
-    if (parent === current) return;
-    current = parent;
-  }
+/** Short, path-free label for a restore failure (shown as a count by kind). */
+function failureReason(err) {
+  if (err instanceof PathBoundaryError) return err.reason;
+  if (err && typeof err.code === "string") return err.code;
+  return "error";
 }
 
 /** Ensure a file-vs-directory collision in a destination parent is handled
@@ -403,6 +401,12 @@ export async function restoreFromQuarantine(opts) {
   let skipped = 0;
   let failed = 0;
   let bytes = 0;
+  /** @type {Record<string, number>} */
+  const reasons = {};
+  const fail = (reason) => {
+    failed += 1;
+    reasons[reason] = (reasons[reason] ?? 0) + 1;
+  };
 
   for (const e of entries) {
     if (!e.isDirectory()) continue;
@@ -413,7 +417,7 @@ export async function restoreFromQuarantine(opts) {
     for await (const source of walkFiles(providerDir)) {
       const rel = relative(providerDir, source);
       if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
-        failed += 1;
+        fail("escape");
         continue;
       }
 
@@ -421,23 +425,26 @@ export async function restoreFromQuarantine(opts) {
       try {
         sourceRoot = resolveProviderSourceRoot(provider, rel, providerRoots);
       } catch {
-        failed += 1;
+        fail("unknown-provider");
         continue;
       }
 
       const dest = join(sourceRoot, rel);
-      // Refuse restore targets that escape the provider root (symlink / .. tricks)
+      // Refuse restore targets that escape the provider root (.. tricks)
       const destRel = relative(sourceRoot, dest);
       if (destRel.startsWith("..") || isAbsolute(destRel)) {
-        failed += 1;
+        fail("escape");
         continue;
       }
 
+      // Links are refused only below the roots: the provider root (and the
+      // quarantine root) may be a link the user set up, and archive moved
+      // the entry out through that same link.
       try {
-        await refuseLinkedAncestors(source);
-        await refuseLinkedAncestors(dest);
-      } catch {
-        failed += 1;
+        await assertNoLinksBelowRoot(source, quarantineRoot);
+        await assertNoLinksBelowRoot(dest, sourceRoot);
+      } catch (err) {
+        fail(failureReason(err));
         continue;
       }
 
@@ -450,8 +457,8 @@ export async function restoreFromQuarantine(opts) {
       try {
         const s = await stat(source);
         size = s.size;
-      } catch {
-        failed += 1;
+      } catch (err) {
+        fail(failureReason(err));
         continue;
       }
 
@@ -462,12 +469,12 @@ export async function restoreFromQuarantine(opts) {
       }
 
       try {
-        await moveBack(source, dest, force);
+        await moveBack(source, dest, sourceRoot, force);
         restored += 1;
         bytes += size;
       } catch (err) {
         if (!force && err?.code === "EEXIST") skipped += 1;
-        else failed += 1;
+        else fail(failureReason(err));
       }
     }
   }
@@ -478,23 +485,33 @@ export async function restoreFromQuarantine(opts) {
     // empty shells, leave parent quarantineRoot alone (other dates may exist).
   }
 
-  return { restored, skipped, failed, bytes, dryRun };
+  return { restored, skipped, failed, bytes, dryRun, reasons };
+}
+
+/** " (linked-path 2, EACCES 1)" or "" when no reason was recorded. */
+function formatFailureReasons(reasons) {
+  const parts = Object.entries(reasons ?? {})
+    .filter(([, n]) => n > 0)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([reason, n]) => `${reason} ${n}`);
+  return parts.length > 0 ? ` (${parts.join(", ")})` : "";
 }
 
 /**
- * @param {{ restored: number, skipped: number, failed: number, bytes: number, dryRun: boolean }} r
+ * @param {{ restored: number, skipped: number, failed: number, bytes: number, dryRun: boolean, reasons?: Record<string, number> }} r
  * @returns {string}
  */
 export function formatRestoreReport(r) {
+  const why = formatFailureReasons(r.reasons);
   if (r.dryRun) {
     return (
       `Would restore ${r.restored} file(s) (${formatSize(r.bytes)}), ` +
-      `skip ${r.skipped} (destination exists), fail ${r.failed}\n`
+      `skip ${r.skipped} (destination exists), fail ${r.failed}${why}\n`
     );
   }
   return (
     `Restored ${r.restored} file(s) (${formatSize(r.bytes)}), ` +
-    `skipped ${r.skipped} (destination exists), failed ${r.failed}\n`
+    `skipped ${r.skipped} (destination exists), failed ${r.failed}${why}\n`
   );
 }
 

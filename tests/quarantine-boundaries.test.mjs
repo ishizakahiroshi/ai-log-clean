@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve, relative, isAbsolute, basename } from "node:path";
-import { restoreFromQuarantine } from "../src/commands/quarantine.mjs";
+import { restoreFromQuarantine, formatRestoreReport } from "../src/commands/quarantine.mjs";
 
 const date = "2026-07-10";
 const hash = (text) => createHash("sha256").update(text).digest("hex");
@@ -63,14 +63,27 @@ for (const mode of ["normal", "force", "dry-run"]) {
   });
 }
 
-test("restore refuses a provider root reached through a junction", async (t) => {
+test("restore reports a destination ancestor junction as a linked path", async (t) => {
+  const f = await fixture(t, join("redirect", "session.jsonl"));
+  await fs.mkdir(f.providerRoot);
+  await fs.symlink(f.outside, join(f.providerRoot, "redirect"), process.platform === "win32" ? "junction" : "dir");
+  const result = await restoreFromQuarantine(f.opts);
+  assert.equal(result.failed, 1);
+  assert.deepEqual(result.reasons, { "linked-path": 1 });
+  assert.match(formatRestoreReport(result), /failed 1 \(linked-path 1\)/);
+});
+
+// archive moves through a provider root that the user relocated with a
+// junction / symlink, so restore must be able to put it back the same way.
+test("restore follows a provider root that is itself a junction", async (t) => {
   const f = await fixture(t);
   await fs.symlink(f.outside, f.providerRoot, process.platform === "win32" ? "junction" : "dir");
   const result = await restoreFromQuarantine(f.opts);
-  assert.equal(result.failed, 1);
-  assert.equal(result.restored, 0);
+  assert.equal(result.failed, 0);
+  assert.equal(result.restored, 1);
   assert.equal(hash(await fs.readFile(f.sentinel)), f.sentinelHash);
-  assert.equal(await fs.readFile(f.source, "utf8"), "synthetic archived log");
+  assert.equal(await fs.readFile(join(f.outside, "session.jsonl"), "utf8"), "synthetic archived log");
+  await assert.rejects(fs.stat(f.source), { code: "ENOENT" });
 });
 
 for (const force of [false, true]) {
@@ -198,15 +211,18 @@ test("failed cross-device final rename restores the previous forced target", asy
   assert.equal(hash(await fs.readFile(f.sentinel)), f.sentinelHash);
 });
 
-test("restore rejects a linked ancestor above the provider root", async (t) => {
+test("restore follows a linked ancestor above the provider root", async (t) => {
   const f = await fixture(t);
   const link = join(f.root, "redirect-parent");
   await fs.symlink(f.outside, link, process.platform === "win32" ? "junction" : "dir");
   const result = await restoreFromQuarantine({ ...f.opts, providerRoots: { codex: join(link, "sessions") } });
-  assert.equal(result.failed, 1);
-  assert.equal(await fs.readFile(f.source, "utf8"), "synthetic archived log");
+  assert.equal(result.failed, 0);
+  assert.equal(result.restored, 1);
   assert.equal(hash(await fs.readFile(f.sentinel)), f.sentinelHash);
-  await assert.rejects(fs.stat(join(f.outside, "sessions")), { code: "ENOENT" });
+  assert.equal(
+    await fs.readFile(join(f.outside, "sessions", "session.jsonl"), "utf8"),
+    "synthetic archived log",
+  );
 });
 
 test("forced restore replaces a destination directory only within the provider", async (t) => {
