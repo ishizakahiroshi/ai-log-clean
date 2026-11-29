@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "43b7cc8df7ca9dec2c16e6ff9dbca67595354ac8",
+    "commit": "29cba344d0f8104b2dcb66557382156d4ea89987",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 84,
-    "analyzed": 57,
+    "discovered": 85,
+    "analyzed": 58,
     "unresolved": 0,
     "unknown": 0,
     "unclaimed": 27,
@@ -1593,6 +1593,36 @@
         "summary": {
           "state": "none_observed",
           "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "tests/antigravity-groups.test.mjs",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "An Antigravity conversation is a SQLite group (`<id>.db` + `-wal` +"
         },
         "authentication": {
           "state": "not_configured"

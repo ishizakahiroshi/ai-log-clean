@@ -69,7 +69,7 @@ provider 単位の有効/無効・retention 上書きは `~/.ai-log-clean/config
 - **quarantine から戻せる。** `quarantine list` では残り保持日数を表示し、`quarantine prune --dry-run` で期限切れ batch の掃除を確認できます。`quarantine restore <YYYY-MM-DD>` は既存の戻り先を skip しますが、明示した `--force` 時だけ上書きします。まず `restore --dry-run` を推奨します。
 - **実削除は `--delete` 明示時のみ。** CLI で渡すか、`config.toml` の `defaults.delete = true` で常時 ON にできます。
 - **`--dry-run` は計画だけ表示**して何も触りません。
-- **`--max-deletes N`** で 1 回の削除上限を設定。暴走しても N 件で止まります。
+- **`--max-deletes N`** で 1 回の削除上限を設定。暴走しても N 件で止まります。一緒に動かす必要のあるファイル（Antigravity の `.db` / `.db-shm` / `.db-wal` の 3 点）は 1 組で数え、N の残りに組の全部が入らないときは分けずに次回へ回します。`budget_bytes` でも、組は全部を選ぶか、まったく選ばないかのどちらかです。
 - **provider 単位で隔離。** ある provider の掃除失敗が他の provider を巻き込みません。各 provider の成功/失敗が個別に報告され、終了コードは最悪値を反映します。
 - **自動化向け出力。** `list`・`status`・`run` は `--json` を受け付けます。`run --json` は stdout に JSON 1 オブジェクトだけを出し、進捗は stderr に出します。
 

@@ -46,6 +46,10 @@ versions.
   the flag is not given, so `[defaults] retention_days` in `config.toml`
   takes effect. Jobs registered by an older `install` keep the pinned value
   until `install` is re-run; `doctor` shows a `Job` line for them.
+- Antigravity's SQLite files (`.db` / `.db-shm` / `.db-wal`) are now kept
+  together under `budget_bytes` / `--budget` and `--max-deletes`: the group
+  is judged by its newest file and moved whole or left for a later run,
+  instead of the `.db` being moved on its own.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).

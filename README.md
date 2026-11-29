@@ -71,7 +71,7 @@ This tool deletes files for a living, so the default is conservative.
 - **Undo via quarantine.** `quarantine list` shows each batch's remaining retention; `quarantine prune --dry-run` previews expired-batch cleanup. `quarantine restore <YYYY-MM-DD>` skips existing destinations unless explicit `--force` is given. Prefer `restore --dry-run` first.
 - **Real deletion requires `--delete`.** Pass it on the CLI, or set `defaults.delete = true` in `config.toml`.
 - **`--dry-run` prints the plan** without touching anything.
-- **`--max-deletes N`** caps a single run at N file or directory removals — a runaway bug can only damage a bounded number of items.
+- **`--max-deletes N`** caps a single run at N file or directory removals — a runaway bug can only damage a bounded number of items. Files that must stay together (an Antigravity `.db` / `.db-shm` / `.db-wal` triple) count as one batch: if the whole batch does not fit in what is left of N, it waits for a later run instead of being split. The same goes for `budget_bytes`: a batch is selected whole or not at all.
 - **Provider isolation.** A failure cleaning one provider does not stop the others; the run reports per-provider success / failure and exit code reflects the worst case.
 - **Automation output.** `list`, `status`, and `run` accept `--json`; `run --json` emits one JSON object on stdout and sends progress to stderr.
 
