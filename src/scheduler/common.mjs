@@ -15,6 +15,8 @@ import { join, dirname, delimiter, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 
+// No `#<ref>`: the scheduled job always fetches the `main` HEAD of the day,
+// even when `install` itself ran from a pinned commit (README documents this).
 export const GITHUB_SPEC = "github:ishizakahiroshi/ai-log-clean";
 export const TASK_LABEL = "ai-log-clean";
 

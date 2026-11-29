@@ -50,6 +50,10 @@ versions.
   together under `budget_bytes` / `--budget` and `--max-deletes`: the group
   is judged by its newest file and moved whole or left for a later run,
   instead of the `.db` being moved on its own.
+- README: a commit pinned in the `npx` spec applies only to that command; the
+  scheduled job always runs the `main` HEAD and does not pass
+  `--max-deletes`. The pinned `install` example and the safety trade-off
+  text now say so.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).

@@ -71,7 +71,7 @@ This tool deletes files for a living, so the default is conservative.
 - **Undo via quarantine.** `quarantine list` shows each batch's remaining retention; `quarantine prune --dry-run` previews expired-batch cleanup. `quarantine restore <YYYY-MM-DD>` skips existing destinations unless explicit `--force` is given. Prefer `restore --dry-run` first.
 - **Real deletion requires `--delete`.** Pass it on the CLI, or set `defaults.delete = true` in `config.toml`.
 - **`--dry-run` prints the plan** without touching anything.
-- **`--max-deletes N`** caps a single run at N file or directory removals — a runaway bug can only damage a bounded number of items. Files that must stay together (an Antigravity `.db` / `.db-shm` / `.db-wal` triple) count as one batch: if the whole batch does not fit in what is left of N, it waits for a later run instead of being split. The same goes for `budget_bytes`: a batch is selected whole or not at all.
+- **`--max-deletes N`** caps a single run at N file or directory removals — a runaway bug can only damage a bounded number of items. It applies to runs where you pass it; the scheduled job from `install` runs without a cap. Files that must stay together (an Antigravity `.db` / `.db-shm` / `.db-wal` triple) count as one batch: if the whole batch does not fit in what is left of N, it waits for a later run instead of being split. The same goes for `budget_bytes`: a batch is selected whole or not at all.
 - **Provider isolation.** A failure cleaning one provider does not stop the others; the run reports per-provider success / failure and exit code reflects the worst case.
 - **Automation output.** `list`, `status`, and `run` accept `--json`; `run --json` emits one JSON object on stdout and sends progress to stderr.
 
@@ -122,7 +122,7 @@ enabled = true
 
 **Recommended runner: `npx -y`.** npx hits the GitHub HEAD on every run, so a `git push` to `main` reaches users on their next invocation. bunx caches GitHub specs aggressively — bun users may keep running an older commit until the cache is cleared.
 
-Force-refresh or pin a specific commit:
+Force-refresh, or run one command from a specific commit:
 
 ```sh
 # Force bunx to refetch on next run (PowerShell)
@@ -131,12 +131,14 @@ Remove-Item -Recurse -Force "$env:TEMP\bunx-*ai-log-clean*"
 # Force bunx to refetch on next run (bash / zsh)
 rm -rf "${TMPDIR:-/tmp}"/bunx-*ai-log-clean*
 
-# Or pin a specific commit (works with both npx and bunx)
-npx -y 'github:ishizakahiroshi/ai-log-clean#<commit-sha>' install
-bunx 'github:ishizakahiroshi/ai-log-clean#<commit-sha>' install
+# Run a single command from a specific commit (works with both npx and bunx)
+npx -y 'github:ishizakahiroshi/ai-log-clean#<commit-sha>' --dry-run
+bunx 'github:ishizakahiroshi/ai-log-clean#<commit-sha>' --dry-run
 ```
 
-Trade-off: a bad commit on `main` ships immediately. That's exactly why the default behavior is archive-only with `--max-deletes`.
+A commit in the spec only pins the command you type. The scheduled job that `install` registers always runs `npx -y github:ishizakahiroshi/ai-log-clean run`, so every daily run uses the `main` HEAD of that day — even when `install` itself was run from a pinned commit.
+
+Trade-off: a bad commit on `main` ships immediately, including to scheduled jobs. The default is archive-only, so a buggy run moves files into quarantine, where they stay restorable for 30 days. The scheduled job does not pass `--max-deletes`; that cap applies only to runs where you pass it yourself. Neither protects against malicious code — a compromised commit runs with your user's permissions.
 
 ## Sibling project
 

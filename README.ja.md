@@ -69,7 +69,7 @@ provider 単位の有効/無効・retention 上書きは `~/.ai-log-clean/config
 - **quarantine から戻せる。** `quarantine list` では残り保持日数を表示し、`quarantine prune --dry-run` で期限切れ batch の掃除を確認できます。`quarantine restore <YYYY-MM-DD>` は既存の戻り先を skip しますが、明示した `--force` 時だけ上書きします。まず `restore --dry-run` を推奨します。
 - **実削除は `--delete` 明示時のみ。** CLI で渡すか、`config.toml` の `defaults.delete = true` で常時 ON にできます。
 - **`--dry-run` は計画だけ表示**して何も触りません。
-- **`--max-deletes N`** で 1 回の削除上限を設定。暴走しても N 件で止まります。一緒に動かす必要のあるファイル（Antigravity の `.db` / `.db-shm` / `.db-wal` の 3 点）は 1 組で数え、N の残りに組の全部が入らないときは分けずに次回へ回します。`budget_bytes` でも、組は全部を選ぶか、まったく選ばないかのどちらかです。
+- **`--max-deletes N`** で 1 回の削除上限を設定。暴走しても N 件で止まります。効くのは自分で付けて実行したときで、`install` が登録する毎日のジョブは上限なしで動きます。一緒に動かす必要のあるファイル（Antigravity の `.db` / `.db-shm` / `.db-wal` の 3 点）は 1 組で数え、N の残りに組の全部が入らないときは分けずに次回へ回します。`budget_bytes` でも、組は全部を選ぶか、まったく選ばないかのどちらかです。
 - **provider 単位で隔離。** ある provider の掃除失敗が他の provider を巻き込みません。各 provider の成功/失敗が個別に報告され、終了コードは最悪値を反映します。
 - **自動化向け出力。** `list`・`status`・`run` は `--json` を受け付けます。`run --json` は stdout に JSON 1 オブジェクトだけを出し、進捗は stderr に出します。
 
@@ -120,7 +120,7 @@ enabled = true
 
 **推奨ランナーは `npx -y`。** npx は毎回 GitHub HEAD を見るので、`main` への push が次回起動時に届きます。bunx は GitHub spec を強めにキャッシュするため、bun ユーザーは古いコミットを掴み続けることがあります。
 
-強制リフレッシュ / 特定コミットへの pin:
+強制リフレッシュ / 特定コミットでの 1 回の実行:
 
 ```sh
 # bunx のキャッシュを消して次回再取得（PowerShell）
@@ -129,12 +129,14 @@ Remove-Item -Recurse -Force "$env:TEMP\bunx-*ai-log-clean*"
 # bunx のキャッシュを消して次回再取得（bash / zsh）
 rm -rf "${TMPDIR:-/tmp}"/bunx-*ai-log-clean*
 
-# 特定コミットを pin（npx / bunx どちらでも同じ書式）
-npx -y 'github:ishizakahiroshi/ai-log-clean#<commit-sha>' install
-bunx 'github:ishizakahiroshi/ai-log-clean#<commit-sha>' install
+# 特定コミットで 1 回だけ実行（npx / bunx どちらでも同じ書式）
+npx -y 'github:ishizakahiroshi/ai-log-clean#<commit-sha>' --dry-run
+bunx 'github:ishizakahiroshi/ai-log-clean#<commit-sha>' --dry-run
 ```
 
-トレードオフ: `main` への悪い commit は即配布されます。だからこそ既定挙動を「アーカイブ + `--max-deletes`」にしています。
+spec に付けたコミットは、打ったそのコマンドだけに効きます。`install` が登録する毎日のジョブは常に `npx -y github:ishizakahiroshi/ai-log-clean run` を実行するので、`install` 自体を固定したコミットで打っても、毎日の実行はその日の `main` の HEAD を使います。
+
+トレードオフ: `main` への悪い commit は、毎日のジョブにも即配布されます。既定はアーカイブのみなので、不具合のある回に移されたファイルは quarantine に入り、30 日間は戻せます。毎日のジョブは `--max-deletes` を渡しません。この上限は、自分で付けて実行したときだけ効きます。どちらも悪意のあるコードへの守りにはなりません（乗っ取られた commit は利用者の権限で動きます）。
 
 ## 姉妹プロジェクト
 
