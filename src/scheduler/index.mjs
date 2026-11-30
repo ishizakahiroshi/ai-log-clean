@@ -12,8 +12,9 @@
  * macOS:   ~/Library/LaunchAgents/com.ai-log-clean.plist + launchctl
  * Linux:   ~/.config/systemd/user/ai-log-clean.{service,timer} + systemctl --user
  *
- * Scheduled jobs always invoke `npx -y github:ishizakahiroshi/ai-log-clean run ...`
- * (not bunx — GitHub cache stickiness breaks main-as-release).
+ * Scheduled jobs always invoke `npx -y github:ishizakahiroshi/ai-log-clean[#<commit>] run ...`
+ * (not bunx — GitHub cache stickiness breaks main-as-release; #<commit> only
+ * with install --ref).
  *
  * No administrator / sudo / UAC is required on any OS.
  */

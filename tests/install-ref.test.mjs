@@ -8,14 +8,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import * as common from "../src/scheduler/common.mjs";
 import * as installCmd from "../src/commands/install.mjs";
 import * as windows from "../src/scheduler/windows.mjs";
 
+const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
 const SHA7 = "0a1b2c3";
 const SHA40 = "0123456789abcdef0123456789abcdef01234567";
 
@@ -109,21 +113,79 @@ test("install: --ref is an optional string option with no default", () => {
   assert.throws(() => installCmd.parseInstallArgs(["--ref"]));
 });
 
-test("install: a bad --ref exits 2 before anything is registered", async () => {
-  const originalWrite = process.stderr.write;
-  let stderr = "";
-  process.stderr.write = (chunk) => {
-    stderr += String(chunk);
-    return true;
-  };
-  let code;
+test("install: a bad --ref exits 2 before anything is registered", () => {
+  // install reads config.toml and ~/.claude/settings.json through paths fixed
+  // when the modules load, so the run happens in a child process whose home
+  // and LOCALAPPDATA point into a temp folder. The scheduler commands are
+  // replaced too, so even a regression cannot reach the real home, the real
+  // %LOCALAPPDATA% or the real task scheduler.
+  const home = mkdtempSync(join(tmpdir(), "alc-ref-home-"));
   try {
-    code = await installCmd.run(["--ref", "main", "--yes"]);
+    const localAppData = join(home, "AppData", "Local");
+    const settingsPath = join(home, ".claude", "settings.json");
+    mkdirSync(dirname(settingsPath), { recursive: true });
+    const settingsBefore = `${JSON.stringify({ cleanupPeriodDays: 1 })}\n`;
+    writeFileSync(settingsPath, settingsBefore);
+    const resultPath = join(home, "result.json");
+
+    const harness = `
+      const windows = await import(${JSON.stringify(pathToFileURL(join(SRC, "scheduler", "windows.mjs")).href)});
+      const linux = await import(${JSON.stringify(pathToFileURL(join(SRC, "scheduler", "linux.mjs")).href)});
+      const { writeFileSync } = await import("node:fs");
+      const calls = [];
+      const fake = async (cmd) => { calls.push(cmd); return { code: 0, stdout: "", stderr: "" }; };
+      windows.deps.runCommand = fake;
+      windows.deps.resolveNpxPath = async () => "C:\\\\synthetic\\\\npx.cmd";
+      linux.deps.runCommand = fake;
+      const installCmd = await import(${JSON.stringify(pathToFileURL(join(SRC, "commands", "install.mjs")).href)});
+      let code;
+      try {
+        code = await installCmd.run(["--ref", "main", "--yes"]);
+      } catch (err) {
+        code = "threw: " + (err instanceof Error ? err.message : String(err));
+      }
+      writeFileSync(${JSON.stringify(resultPath)}, JSON.stringify({ code, calls }));
+    `;
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", harness], {
+      encoding: "utf8",
+      timeout: 60_000,
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        APPDATA: join(home, "AppData", "Roaming"),
+        LOCALAPPDATA: localAppData,
+        XDG_CONFIG_HOME: join(home, ".config"),
+        XDG_DATA_HOME: join(home, ".local", "share"),
+        NO_COLOR: "1",
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const result = JSON.parse(readFileSync(resultPath, "utf8"));
+    assert.equal(result.code, 2);
+    assert.match(r.stderr, /--ref/);
+    assert.deepEqual(result.calls, [], "no scheduler command may run");
+    assert.equal(existsSync(join(localAppData, "ai-log-clean")), false, "nothing may be copied to LOCALAPPDATA");
+    assert.equal(readFileSync(settingsPath, "utf8"), settingsBefore, "settings.json may not change");
   } finally {
-    process.stderr.write = originalWrite;
+    rmSync(home, { recursive: true, force: true });
   }
-  assert.equal(code, 2);
-  assert.match(stderr, /--ref/);
+});
+
+test("install help lines up every option description", () => {
+  const r = spawnSync(process.execPath, [join(SRC, "cli.mjs"), "--help"], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.split("\n");
+  const start = lines.findIndex((l) => l.startsWith("  install "));
+  const end = lines.findIndex((l, i) => i > start && /^ {2}\S/.test(l));
+  assert.ok(start >= 0 && end > start);
+  const columns = new Map();
+  for (const line of lines.slice(start + 1, end)) {
+    const m = line.match(/^( +--\S+(?: [A-Z:]+)?)( {2,})\S/);
+    if (m) columns.set(line.trim().split(" ")[0], m[1].length + m[2].length);
+  }
+  assert.ok(columns.has("--ref") && columns.has("--yes"));
+  assert.equal(new Set(columns.values()).size, 1, JSON.stringify(Object.fromEntries(columns)));
 });
 
 test("windows install writes the pinned spec into run.ps1", async (t) => {

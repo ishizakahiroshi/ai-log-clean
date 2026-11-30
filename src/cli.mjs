@@ -42,7 +42,7 @@ Subcommands:
               --retention-days N    pin N into the job (default: read config.toml)
               --ref COMMIT          pin the job to one commit, 7-40 hex digits
                                     (default: run the main HEAD of each day)
-              --yes                skip interactive prompts
+              --yes                 skip interactive prompts
   uninstall   Remove the schedule
               --purge               also remove ~/.ai-log-clean/ config + logs
   disable     Temporarily stop the schedule (keep config)

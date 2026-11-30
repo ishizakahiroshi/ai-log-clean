@@ -6,7 +6,8 @@
  *   Action    : wscript.exe "<install-dir>\run-hidden.vbs" "<install-dir>\run.ps1"
  *
  * run.ps1 (generated at install) invokes:
- *   <absolute-npx.cmd> -y github:ishizakahiroshi/ai-log-clean run [--retention-days N] [--delete]
+ *   <absolute-npx.cmd> -y github:ishizakahiroshi/ai-log-clean[#<commit>] run [--retention-days N] [--delete]
+ *   (#<commit> only with install --ref)
  *
  * Bundled assets/run-hidden.vbs is copied to %LOCALAPPDATA%\ai-log-clean\ so the
  * task does not depend on the npx cache directory layout.
