@@ -8,7 +8,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as windows from "../src/scheduler/windows.mjs";
@@ -71,7 +71,48 @@ test("windows uninstall: exit 1 because the task is already gone is success", as
     "/Delete": { code: 1, stderr: "ERROR: synthetic missing task." },
     "/Query": { code: 1, stderr: "ERROR: synthetic missing task." },
   });
+  t.mock.method(windows.deps, "taskFileState", async () => "absent");
   await windows.uninstall();
+});
+
+// Task Scheduler reports a task this session may not read (for example one
+// registered from an elevated prompt) as "not found", so /Query failing is not
+// proof that the task is gone.
+test("windows uninstall: /Delete and /Query fail but the task file remains is an error", async (t) => {
+  await withFakeLocalAppData(t);
+  recordSchtasks(t, {
+    "/Delete": { code: 1, stderr: "ERROR: synthetic refusal." },
+    "/Query": { code: 1, stderr: "ERROR: synthetic missing task." },
+  });
+  t.mock.method(windows.deps, "taskFileState", async () => "present");
+  await assert.rejects(() => windows.uninstall(), /still registered/);
+});
+
+test("windows uninstall: /Delete and /Query fail and the task file cannot be checked is an error", async (t) => {
+  await withFakeLocalAppData(t);
+  recordSchtasks(t, {
+    "/Delete": { code: 1, stderr: "ERROR: synthetic refusal." },
+    "/Query": { code: 1, stderr: "ERROR: synthetic refusal." },
+  });
+  t.mock.method(windows.deps, "taskFileState", async () => "unknown");
+  await assert.rejects(() => windows.uninstall(), /could not confirm/);
+});
+
+test("windows taskFileState: reads the task file under SystemRoot\\System32\\Tasks", async (t) => {
+  const base = await mkdtemp(join(tmpdir(), "alc-sysroot-"));
+  const saved = process.env.SystemRoot;
+  process.env.SystemRoot = base;
+  t.after(async () => {
+    if (saved === undefined) delete process.env.SystemRoot;
+    else process.env.SystemRoot = saved;
+    await rm(base, { recursive: true, force: true });
+  });
+  const tasks = join(base, "System32", "Tasks");
+  await mkdir(tasks, { recursive: true });
+
+  assert.equal(await windows.taskFileState("synthetic-task"), "absent");
+  await writeFile(join(tasks, "synthetic-task"), "<Task/>");
+  assert.equal(await windows.taskFileState("synthetic-task"), "present");
 });
 
 test("windows uninstall: other non-zero exit with the task still registered is an error", async (t) => {

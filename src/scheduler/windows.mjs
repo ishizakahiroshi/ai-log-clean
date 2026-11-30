@@ -14,7 +14,7 @@
  * No elevation. Interactive user task — runs under the current user.
  */
 
-import { mkdir, writeFile, copyFile, readFile, rm } from "node:fs/promises";
+import { mkdir, writeFile, copyFile, readFile, rm, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -32,8 +32,27 @@ import {
 
 export const TASK_NAME = TASK_LABEL;
 
-/** Indirection so tests can stand in for schtasks / npx lookup. */
-export const deps = { runCommand, resolveNpxPath };
+/**
+ * Whether the task's definition file is still on disk under
+ * %SystemRoot%\System32\Tasks. Task Scheduler answers "not found" both for a
+ * task that is gone and for one this session may not read (for example a task
+ * registered from an elevated prompt), and its messages are localized; the
+ * file is a language-independent tie-breaker.
+ * @param {string} name task name in the root folder
+ * @returns {Promise<"absent" | "present" | "unknown">}
+ */
+export async function taskFileState(name) {
+  const root = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
+  try {
+    await stat(join(root, "System32", "Tasks", name));
+    return "present";
+  } catch (err) {
+    return err?.code === "ENOENT" ? "absent" : "unknown";
+  }
+}
+
+/** Indirection so tests can stand in for schtasks / npx lookup / the task file. */
+export const deps = { runCommand, resolveNpxPath, taskFileState };
 
 /**
  * run.ps1 bytes: UTF-8 with a BOM. Windows PowerShell 5.1 (what
@@ -182,11 +201,22 @@ export async function uninstall() {
     // Exit 1 covers both "no such task" (fine: uninstall is idempotent) and real
     // failures such as access denied, and the message text is localized. Ask
     // schtasks whether the task is still registered instead of reading the text.
+    const failure = `schtasks /Delete failed (exit ${result.code}): ${(result.stderr || result.stdout || "").trim()}`;
     const query = await deps.runCommand("schtasks.exe", ["/Query", "/TN", TASK_NAME]);
     if (query.code === 0) {
+      throw new Error(failure);
+    }
+    // /Query also failing is not proof: a task this session may not read is
+    // reported as "not found" too. Only a missing task file means it is gone.
+    const file = await deps.taskFileState(TASK_NAME);
+    if (file === "present") {
       throw new Error(
-        `schtasks /Delete failed (exit ${result.code}): ${(result.stderr || result.stdout || "").trim()}`,
+        `${failure}; the task is still registered but this session cannot see it ` +
+          "(it may have been registered from an elevated prompt; run uninstall from the same kind of prompt)",
       );
+    }
+    if (file !== "absent") {
+      throw new Error(`${failure}; could not confirm whether the task is still registered`);
     }
   }
   // Leave install dir (run.ps1 / vbs) in place so a re-install is fast; purge is uninstall --purge.

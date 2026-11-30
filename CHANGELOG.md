@@ -64,7 +64,9 @@ versions.
   example a non-ASCII user name). Re-run `install` to rewrite an existing
   `run.ps1`.
 - Windows: `uninstall` no longer reports success when `schtasks /Delete`
-  fails while the task is still registered (for example access denied).
+  fails while the task is still registered (for example access denied),
+  including a task this session cannot see because it was registered from an
+  elevated prompt.
 - `quarantine restore` only accepts provider directory names that are real
   providers and restore roots that are absolute paths. Other directories under
   a quarantine date are counted as failed instead of being restored relative
