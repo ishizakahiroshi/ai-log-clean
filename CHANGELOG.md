@@ -59,6 +59,12 @@ versions.
   and `status` / `doctor` show `enabled` only when the timer is set to come
   back after login, not merely because it is running. If you ran `disable`
   with an earlier version, run `disable` once more.
+- Windows: `run.ps1` is written as UTF-8 with a BOM, so Windows PowerShell
+  5.1 no longer garbles an `npx` path that contains non-ASCII characters (for
+  example a non-ASCII user name). Re-run `install` to rewrite an existing
+  `run.ps1`.
+- Windows: `uninstall` no longer reports success when `schtasks /Delete`
+  fails while the task is still registered (for example access denied).
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).

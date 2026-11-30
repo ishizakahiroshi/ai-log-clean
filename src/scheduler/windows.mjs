@@ -32,6 +32,20 @@ import {
 
 export const TASK_NAME = TASK_LABEL;
 
+/** Indirection so tests can stand in for schtasks / npx lookup. */
+export const deps = { runCommand, resolveNpxPath };
+
+/**
+ * run.ps1 bytes: UTF-8 with a BOM. Windows PowerShell 5.1 (what
+ * run-hidden.vbs launches) reads a BOM-less script as the ANSI code page, which
+ * garbles a non-ASCII npx path (e.g. a user profile with a non-ASCII name).
+ * @param {string} text
+ * @returns {Buffer}
+ */
+export function encodeRunPs1(text) {
+  return Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(String(text), "utf8")]);
+}
+
 function wscriptPath() {
   const root = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
   return join(root, "System32", "wscript.exe");
@@ -117,7 +131,7 @@ function escapeXmlText(s) {
 }
 
 export async function install(opts) {
-  const npxPath = await resolveNpxPath();
+  const npxPath = await deps.resolveNpxPath();
   const paths = installPaths();
   await mkdir(paths.dir, { recursive: true });
 
@@ -132,7 +146,7 @@ export async function install(opts) {
     retentionDays: opts.retentionDays,
     delete: Boolean(opts.delete),
   });
-  await writeFile(paths.ps1, ps1, "utf8");
+  await writeFile(paths.ps1, encodeRunPs1(ps1));
 
   const xml = buildTaskXml({
     wscript: wscriptPath(),
@@ -146,8 +160,8 @@ export async function install(opts) {
   await writeFile(paths.xml, Buffer.concat([bom, body]));
 
   // Idempotent replace
-  await runCommand("schtasks.exe", ["/Delete", "/TN", TASK_NAME, "/F"]).catch(() => {});
-  const created = await runCommand("schtasks.exe", [
+  await deps.runCommand("schtasks.exe", ["/Delete", "/TN", TASK_NAME, "/F"]).catch(() => {});
+  const created = await deps.runCommand("schtasks.exe", [
     "/Create",
     "/TN",
     TASK_NAME,
@@ -163,13 +177,15 @@ export async function install(opts) {
 }
 
 export async function uninstall() {
-  const result = await runCommand("schtasks.exe", ["/Delete", "/TN", TASK_NAME, "/F"]);
-  // 1 usually means "task not found" — treat as success for idempotent uninstall
+  const result = await deps.runCommand("schtasks.exe", ["/Delete", "/TN", TASK_NAME, "/F"]);
   if (result.code !== 0) {
-    const msg = `${result.stderr || ""} ${result.stdout || ""}`.toLowerCase();
-    if (!/cannot find|not found|存在しません|見つかりません/.test(msg) && result.code !== 1) {
+    // Exit 1 covers both "no such task" (fine: uninstall is idempotent) and real
+    // failures such as access denied, and the message text is localized. Ask
+    // schtasks whether the task is still registered instead of reading the text.
+    const query = await deps.runCommand("schtasks.exe", ["/Query", "/TN", TASK_NAME]);
+    if (query.code === 0) {
       throw new Error(
-        `schtasks /Delete failed (exit ${result.code}): ${(result.stderr || result.stdout).trim()}`,
+        `schtasks /Delete failed (exit ${result.code}): ${(result.stderr || result.stdout || "").trim()}`,
       );
     }
   }
@@ -183,7 +199,7 @@ export async function uninstall() {
 }
 
 export async function disable() {
-  const result = await runCommand("schtasks.exe", [
+  const result = await deps.runCommand("schtasks.exe", [
     "/Change",
     "/TN",
     TASK_NAME,
@@ -197,7 +213,7 @@ export async function disable() {
 }
 
 export async function enable() {
-  const result = await runCommand("schtasks.exe", [
+  const result = await deps.runCommand("schtasks.exe", [
     "/Change",
     "/TN",
     TASK_NAME,
@@ -211,7 +227,7 @@ export async function enable() {
 }
 
 export async function status() {
-  const result = await runCommand("schtasks.exe", [
+  const result = await deps.runCommand("schtasks.exe", [
     "/Query",
     "/TN",
     TASK_NAME,
@@ -257,7 +273,7 @@ export async function status() {
 export async function readInstalledRunPs1() {
   const { ps1 } = installPaths();
   if (!existsSync(ps1)) return null;
-  return readFile(ps1, "utf8");
+  return (await readFile(ps1, "utf8")).replace(/^﻿/, "");
 }
 
 /** Text of the registered job command (run.ps1), or null if absent. */
