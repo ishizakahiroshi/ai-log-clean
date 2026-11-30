@@ -71,10 +71,11 @@ versions.
   providers and restore roots that are absolute paths. Other directories under
   a quarantine date are counted as failed instead of being restored relative
   to the current directory or stopping the rest of the restore.
-- `doctor` (Last exit) and `status` (Result) report a scheduled job that
-  failed before the cleanup ran (for example the `npx` fetch failed) when the
-  scheduler's last start is newer than `last-run.json`, instead of repeating
-  the earlier successful run.
+- Windows and Linux: `doctor` (Last exit) and `status` (Result) report a
+  scheduled job that failed before the cleanup ran (for example the `npx`
+  fetch failed) when the scheduler's last start is newer than
+  `last-run.json`, instead of repeating the earlier successful run. macOS is
+  unchanged: launchd does not report when the job last started.
 - `list` judges `! heavy` (and the JSON `heavy`) against each provider's own
   `retention_days`, matching the `ret=` shown on the same row.
 
