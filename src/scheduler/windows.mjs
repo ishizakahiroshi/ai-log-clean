@@ -208,11 +208,14 @@ export async function uninstall() {
     }
     // /Query also failing is not proof: a task this session may not read is
     // reported as "not found" too. Only a missing task file means it is gone.
+    // The file does not say why this session cannot reach the task, so the
+    // message lists the likely causes instead of naming one.
     const file = await deps.taskFileState(TASK_NAME);
     if (file === "present") {
       throw new Error(
-        `${failure}; the task is still registered but this session cannot see it ` +
-          "(it may have been registered from an elevated prompt; run uninstall from the same kind of prompt)",
+        `${failure}; a task named ${TASK_NAME} still exists but this session cannot read or remove it ` +
+          "(for example it was registered from an elevated prompt or by another user, " +
+          "or Task Scheduler is not running)",
       );
     }
     if (file !== "absent") {

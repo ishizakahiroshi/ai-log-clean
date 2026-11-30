@@ -77,7 +77,9 @@ test("windows uninstall: exit 1 because the task is already gone is success", as
 
 // Task Scheduler reports a task this session may not read (for example one
 // registered from an elevated prompt) as "not found", so /Query failing is not
-// proof that the task is gone.
+// proof that the task is gone. The file alone cannot say why this session
+// cannot reach the task (elevated prompt, another user's task of the same name,
+// Task Scheduler not running), so the message must not name a single cause.
 test("windows uninstall: /Delete and /Query fail but the task file remains is an error", async (t) => {
   await withFakeLocalAppData(t);
   recordSchtasks(t, {
@@ -85,7 +87,12 @@ test("windows uninstall: /Delete and /Query fail but the task file remains is an
     "/Query": { code: 1, stderr: "ERROR: synthetic missing task." },
   });
   t.mock.method(windows.deps, "taskFileState", async () => "present");
-  await assert.rejects(() => windows.uninstall(), /still registered/);
+  await assert.rejects(() => windows.uninstall(), (err) => {
+    assert.match(err.message, /still exists but this session cannot read or remove it/);
+    assert.match(err.message, /another user/);
+    assert.match(err.message, /Task Scheduler/);
+    return true;
+  });
 });
 
 test("windows uninstall: /Delete and /Query fail and the task file cannot be checked is an error", async (t) => {
