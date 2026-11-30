@@ -48,6 +48,7 @@ export async function install(opts) {
     npxPath,
     retentionDays: opts.retentionDays,
     delete: Boolean(opts.delete),
+    ref: opts.ref,
     at: opts.at,
     logPath: LOG_FILE,
   });

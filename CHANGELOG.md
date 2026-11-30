@@ -27,6 +27,10 @@ versions.
   workbench sources, `history.jsonl`, session indexes) are never enumerated.
 - Unit tests for config, quarantine safety, CLI routing, scheduler builders,
   Claude settings merge (Node built-in `node:test`).
+- `install --ref <commit>` pins the scheduled job to one commit
+  (`github:...#<commit>`, 7-40 hex digits only). Without it the job keeps
+  running the `main` HEAD of each day. A pinned job gets no fixes until
+  `install` is re-run.
 
 ### Changed
 - Recommended runner documented as `npx -y` (bunx GitHub cache is sticky).

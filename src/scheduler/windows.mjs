@@ -164,6 +164,7 @@ export async function install(opts) {
     npxPath,
     retentionDays: opts.retentionDays,
     delete: Boolean(opts.delete),
+    ref: opts.ref,
   });
   await writeFile(paths.ps1, encodeRunPs1(ps1));
 

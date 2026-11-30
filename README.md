@@ -136,9 +136,17 @@ npx -y 'github:ishizakahiroshi/ai-log-clean#<commit-sha>' --dry-run
 bunx 'github:ishizakahiroshi/ai-log-clean#<commit-sha>' --dry-run
 ```
 
-A commit in the spec only pins the command you type. The scheduled job that `install` registers always runs `npx -y github:ishizakahiroshi/ai-log-clean run`, so every daily run uses the `main` HEAD of that day — even when `install` itself was run from a pinned commit.
+A commit in the spec only pins the command you type. By default the scheduled job that `install` registers runs `npx -y github:ishizakahiroshi/ai-log-clean run`, so every daily run uses the `main` HEAD of that day — even when `install` itself was run from a pinned commit.
 
-Trade-off: a bad commit on `main` ships immediately, including to scheduled jobs. The default is archive-only, so a buggy run moves files into quarantine, where they stay restorable for 30 days. The scheduled job does not pass `--max-deletes`; that cap applies only to runs where you pass it yourself. Neither protects against malicious code — a compromised commit runs with your user's permissions.
+To pin the scheduled job as well, pass `--ref` with a commit id (7-40 hex digits; branch and tag names are refused):
+
+```sh
+npx -y github:ishizakahiroshi/ai-log-clean install --ref <commit-sha>
+```
+
+The job then runs `github:ishizakahiroshi/ai-log-clean#<commit-sha>` every day. A bad commit pushed to `main` later does not reach that job, and neither do fixes: re-run `install --ref <newer-commit-sha>` to move the pin, or `install` without `--ref` to follow `main` again.
+
+Trade-off: without `--ref`, a bad commit on `main` ships immediately, including to scheduled jobs. The default is archive-only, so a buggy run moves files into quarantine, where they stay restorable for 30 days. The scheduled job does not pass `--max-deletes`; that cap applies only to runs where you pass it yourself. Neither protects against malicious code — a compromised commit runs with your user's permissions.
 
 ## Sibling project
 

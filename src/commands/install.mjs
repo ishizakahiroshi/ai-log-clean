@@ -4,6 +4,8 @@
  * Defaults: --at 12:00, archive-only (no --delete). --retention-days has no
  * default: without it the job pins nothing and each daily run uses
  * config.toml ([defaults] retention_days, 60 when unset).
+ * --ref <commit> (7-40 hex digits) pins the job to that commit; without it the
+ * job runs the `main` HEAD of each day.
  * Idempotency: re-running `install` always replaces any existing registration
  * without prompting.
  *
@@ -14,6 +16,7 @@
 import { parseArgs } from "node:util";
 import { loadConfig, effectiveRetentionDays } from "../config.mjs";
 import { currentScheduler } from "../scheduler/index.mjs";
+import { normalizeRef } from "../scheduler/common.mjs";
 import { maybeBumpCleanupPeriodDays } from "../providers/claude-code-settings.mjs";
 
 /**
@@ -29,6 +32,7 @@ export function parseInstallArgs(argv) {
     options: {
       at: { type: "string", default: "12:00" },
       "retention-days": { type: "string" },
+      ref: { type: "string" },
       yes: { type: "boolean", default: false },
       delete: { type: "boolean", default: false },
     },
@@ -51,6 +55,13 @@ export async function run(argv) {
   const at = String(values.at);
   if (!isValidAt(at)) {
     process.stderr.write(`--at must be HH:MM in 24h clock (got ${JSON.stringify(at)})\n`);
+    return 2;
+  }
+  let ref;
+  try {
+    ref = normalizeRef(values.ref);
+  } catch (err) {
+    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     return 2;
   }
   let cfg = null;
@@ -111,6 +122,7 @@ export async function run(argv) {
     at: normalizeAt(at),
     retentionDays: jobRetentionDays,
     delete: Boolean(values.delete),
+    ref,
     interactive: !values.yes,
   });
 
@@ -120,6 +132,7 @@ export async function run(argv) {
       retentionDays: jobRetentionDays ?? cfg?.defaults?.retentionDays ?? null,
       retentionFromConfig: jobRetentionDays === undefined,
       deleteMode: Boolean(values.delete),
+      ref,
     }),
   );
   return 0;
@@ -155,18 +168,22 @@ export function planInstallRetention({ flag, cfg }) {
 /**
  * Success-only install guide (P4). Not printed on validation or scheduler failure.
  *
- * @param {{ at: string, retentionDays: number | null, retentionFromConfig?: boolean, deleteMode?: boolean }} opts
+ * @param {{ at: string, retentionDays: number | null, retentionFromConfig?: boolean, deleteMode?: boolean, ref?: string }} opts
  * @returns {string}
  */
-export function formatInstallSuccess({ at, retentionDays, retentionFromConfig = false, deleteMode = false }) {
+export function formatInstallSuccess({ at, retentionDays, retentionFromConfig = false, deleteMode = false, ref }) {
   const mode = deleteMode ? "delete" : "archive (not delete)";
   const run = "npx -y github:ishizakahiroshi/ai-log-clean";
   let retention;
   if (!retentionFromConfig) retention = `retention ${retentionDays}d`;
   else if (retentionDays == null) retention = "retention from config.toml";
   else retention = `retention ${retentionDays}d (config.toml)`;
+  const version = ref
+    ? [`Version  pinned to ${ref} (fixes on main do not reach the job until you re-run install)`]
+    : [];
   return [
     `Installed  daily at ${at} · ${retention} · ${mode}`,
+    ...version,
     ``,
     `  status   ${run} status`,
     `  try now  ${run} --dry-run`,

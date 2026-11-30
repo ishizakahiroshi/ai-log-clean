@@ -134,9 +134,17 @@ npx -y 'github:ishizakahiroshi/ai-log-clean#<commit-sha>' --dry-run
 bunx 'github:ishizakahiroshi/ai-log-clean#<commit-sha>' --dry-run
 ```
 
-spec に付けたコミットは、打ったそのコマンドだけに効きます。`install` が登録する毎日のジョブは常に `npx -y github:ishizakahiroshi/ai-log-clean run` を実行するので、`install` 自体を固定したコミットで打っても、毎日の実行はその日の `main` の HEAD を使います。
+spec に付けたコミットは、打ったそのコマンドだけに効きます。既定では、`install` が登録する毎日のジョブは `npx -y github:ishizakahiroshi/ai-log-clean run` を実行するので、`install` 自体を固定したコミットで打っても、毎日の実行はその日の `main` の HEAD を使います。
 
-トレードオフ: `main` への悪い commit は、毎日のジョブにも即配布されます。既定はアーカイブのみなので、不具合のある回に移されたファイルは quarantine に入り、30 日間は戻せます。毎日のジョブは `--max-deletes` を渡しません。この上限は、自分で付けて実行したときだけ効きます。どちらも悪意のあるコードへの守りにはなりません（乗っ取られた commit は利用者の権限で動きます）。
+毎日のジョブも固定したいときは、`--ref` にコミット ID（16 進 7〜40 桁。ブランチ名・タグ名は受け付けません）を渡します:
+
+```sh
+npx -y github:ishizakahiroshi/ai-log-clean install --ref <commit-sha>
+```
+
+ジョブは毎日 `github:ishizakahiroshi/ai-log-clean#<commit-sha>` を実行します。あとから `main` に入った悪い commit はそのジョブに届きませんが、修正も届きません。固定を進めるには `install --ref <新しい commit-sha>` を、`main` に従わせるには `--ref` を付けずに `install` をやり直してください。
+
+トレードオフ: `--ref` を付けないと、`main` への悪い commit は毎日のジョブにも即配布されます。既定はアーカイブのみなので、不具合のある回に移されたファイルは quarantine に入り、30 日間は戻せます。毎日のジョブは `--max-deletes` を渡しません。この上限は、自分で付けて実行したときだけ効きます。どちらも悪意のあるコードへの守りにはなりません（乗っ取られた commit は利用者の権限で動きます）。
 
 ## 姉妹プロジェクト
 
