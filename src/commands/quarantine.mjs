@@ -89,14 +89,21 @@ export function resolveProviderSourceRoot(provider, rel, providerRoots = default
   // member (__proto__, toString, constructor, ...) is not a provider.
   const entry = Object.hasOwn(providerRoots, provider) ? providerRoots[provider] : undefined;
   if (entry == null) {
-    throw new Error(`unknown provider for restore: ${provider}`);
+    throw restoreRootError(`unknown provider for restore: ${provider}`, "unknown-provider");
   }
   const root = typeof entry === "function" ? entry(rel) : entry;
   // A relative root would resolve against the current directory.
   if (typeof root !== "string" || !isAbsolute(root)) {
-    throw new Error(`restore root for ${provider} is not an absolute path`);
+    throw restoreRootError(`restore root for ${provider} is not an absolute path`, "relative-root");
   }
   return root;
+}
+
+/** Error carrying a short, path-free `reason` for the restore failure counts. */
+function restoreRootError(message, reason) {
+  const err = new Error(message);
+  err.reason = reason;
+  return err;
 }
 
 /**
@@ -430,8 +437,8 @@ export async function restoreFromQuarantine(opts) {
       let sourceRoot;
       try {
         sourceRoot = resolveProviderSourceRoot(provider, rel, providerRoots);
-      } catch {
-        fail("unknown-provider");
+      } catch (err) {
+        fail(typeof err?.reason === "string" ? err.reason : failureReason(err));
         continue;
       }
 

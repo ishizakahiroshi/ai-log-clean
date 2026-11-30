@@ -71,6 +71,35 @@ test("restore: prototype-named provider dirs fail without writing under cwd or s
 
   assert.equal(result.restored, 1);
   assert.equal(result.failed, 3);
+  assert.deepEqual(result.reasons, { "unknown-provider": 3 });
   assert.ok(existsSync(join(sessions, "x", "y.jsonl")));
+  assert.deepEqual(await readdir(cwd), []);
+});
+
+test("restore: a known provider with a relative root is counted as relative-root, not unknown-provider", async (t) => {
+  const base = await mkdtemp(join(tmpdir(), "alc-relroot-"));
+  const savedCwd = process.cwd();
+  t.after(async () => {
+    process.chdir(savedCwd);
+    await rm(base, { recursive: true, force: true });
+  });
+
+  const q = join(base, "quarantine");
+  const cwd = join(base, "cwd");
+  await mkdir(cwd, { recursive: true });
+  const dir = join(q, DATE, "opencode");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "synthetic.log"), "synthetic\n");
+
+  process.chdir(cwd);
+  const result = await restoreFromQuarantine({
+    date: DATE,
+    quarantineRoot: q,
+    providerRoots: { opencode: () => join("relative", "log") },
+  });
+
+  assert.equal(result.restored, 0);
+  assert.equal(result.failed, 1);
+  assert.deepEqual(result.reasons, { "relative-root": 1 });
   assert.deepEqual(await readdir(cwd), []);
 });
