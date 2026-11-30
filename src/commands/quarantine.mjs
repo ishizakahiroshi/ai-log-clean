@@ -85,12 +85,18 @@ export function defaultProviderRoots() {
  * @returns {string}
  */
 export function resolveProviderSourceRoot(provider, rel, providerRoots = defaultProviderRoots()) {
-  const entry = providerRoots[provider];
+  // Own keys only: a quarantine directory named after an Object.prototype
+  // member (__proto__, toString, constructor, ...) is not a provider.
+  const entry = Object.hasOwn(providerRoots, provider) ? providerRoots[provider] : undefined;
   if (entry == null) {
     throw new Error(`unknown provider for restore: ${provider}`);
   }
-  if (typeof entry === "function") return entry(rel);
-  return String(entry);
+  const root = typeof entry === "function" ? entry(rel) : entry;
+  // A relative root would resolve against the current directory.
+  if (typeof root !== "string" || !isAbsolute(root)) {
+    throw new Error(`restore root for ${provider} is not an absolute path`);
+  }
+  return root;
 }
 
 /**

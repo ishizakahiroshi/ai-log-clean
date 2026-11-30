@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "bfd32108add8791c10a5e1de94bf322ff1a30b6a",
+    "commit": "e22cc874fae60cf6c9af17a395e7ebc56536d8a5",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 87,
-    "analyzed": 60,
+    "discovered": 88,
+    "analyzed": 61,
     "unresolved": 0,
     "unknown": 0,
     "unclaimed": 27,
@@ -2043,6 +2043,36 @@
         "summary": {
           "state": "none_observed",
           "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "tests/restore-provider-name.test.mjs",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "quarantine restore treats each directory under quarantine/<date>/ as a"
         },
         "authentication": {
           "state": "not_configured"

@@ -65,6 +65,10 @@ versions.
   `run.ps1`.
 - Windows: `uninstall` no longer reports success when `schtasks /Delete`
   fails while the task is still registered (for example access denied).
+- `quarantine restore` only accepts provider directory names that are real
+  providers and restore roots that are absolute paths. Other directories under
+  a quarantine date are counted as failed instead of being restored relative
+  to the current directory or stopping the rest of the restore.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).
