@@ -13,6 +13,15 @@ function isoDate(d) {
   return d ? d.toISOString().slice(0, 10) : "—";
 }
 
+/** The row's own (provider) retention when set, else the default passed in. */
+function rowRetentionDays(row, fallback) {
+  return Number.isFinite(row?.retentionDays) ? row.retentionDays : fallback;
+}
+
+function cutoffFor(now, retentionDays) {
+  return now.getTime() - retentionDays * 24 * 60 * 60 * 1000;
+}
+
 /**
  * Pure formatter for list table + Total + Tip (testable).
  *
@@ -23,10 +32,11 @@ function isoDate(d) {
  *   size: number,
  *   oldest?: Date|null,
  *   newest?: Date|null,
+ *   retentionDays?: number,  // provider retention; heavy is judged per row
  * }>} rows
  * @param {{
  *   pretty?: boolean,
- *   retentionDays?: number,
+ *   retentionDays?: number,  // fallback for rows without their own value
  *   now?: Date,
  *   barWidth?: number,
  * }} [opts]
@@ -39,7 +49,6 @@ export function formatListRows(rows, opts = {}) {
   const now = opts.now instanceof Date && !Number.isNaN(opts.now.getTime()) ? opts.now : new Date();
   const barWidth = opts.barWidth ?? 16;
   const maxSize = rows.reduce((m, r) => Math.max(m, Number(r.size) || 0), 0);
-  const cutoffMs = now.getTime() - retentionDays * 24 * 60 * 60 * 1000;
 
   let out = "";
   const header =
@@ -59,7 +68,8 @@ export function formatListRows(rows, opts = {}) {
 
     const oldest = r.oldest instanceof Date && !Number.isNaN(r.oldest.getTime()) ? r.oldest : null;
     const newest = r.newest instanceof Date && !Number.isNaN(r.newest.getTime()) ? r.newest : null;
-    const heavy = oldest != null && oldest.getTime() < cutoffMs;
+    const rowRetention = rowRetentionDays(r, retentionDays);
+    const heavy = oldest != null && oldest.getTime() < cutoffFor(now, rowRetention);
 
     const enabledStr = String(r.enabled).padEnd(8);
     const detectedStr = String(r.detected).padEnd(9);
@@ -76,7 +86,7 @@ export function formatListRows(rows, opts = {}) {
         r.policy ?? providerPolicy({
           provider: r.provider,
           enabled: r.enabled,
-          retentionDays,
+          retentionDays: rowRetention,
         }),
       ),
     ].join("  ");
@@ -99,21 +109,23 @@ export function formatListRows(rows, opts = {}) {
 }
 
 export function formatListJson(rows, retentionDays, now = new Date()) {
-  const cutoffMs = now.getTime() - retentionDays * 24 * 60 * 60 * 1000;
-  const providers = rows.map((row) => ({
-    name: row.provider,
-    enabled: row.enabled,
-    detected: row.detected,
-    size_bytes: row.size,
-    oldest: row.oldest ? isoDate(row.oldest) : null,
-    newest: row.newest ? isoDate(row.newest) : null,
-    heavy: row.oldest instanceof Date && row.oldest.getTime() < cutoffMs,
-    policy: row.policy ?? providerPolicy({
-      provider: row.provider,
+  const providers = rows.map((row) => {
+    const rowRetention = rowRetentionDays(row, retentionDays);
+    return {
+      name: row.provider,
       enabled: row.enabled,
-      retentionDays,
-    }),
-  }));
+      detected: row.detected,
+      size_bytes: row.size,
+      oldest: row.oldest ? isoDate(row.oldest) : null,
+      newest: row.newest ? isoDate(row.newest) : null,
+      heavy: row.oldest instanceof Date && row.oldest.getTime() < cutoffFor(now, rowRetention),
+      policy: row.policy ?? providerPolicy({
+        provider: row.provider,
+        enabled: row.enabled,
+        retentionDays: rowRetention,
+      }),
+    };
+  });
   return {
     providers,
     total_bytes: providers.reduce((total, provider) => total + provider.size_bytes, 0),
@@ -150,6 +162,7 @@ export async function run(argv) {
       size,
       oldest: oldest ?? null,
       newest: newest ?? null,
+      retentionDays,
       policy: providerPolicy({
         provider,
         enabled: enabledInConfig,

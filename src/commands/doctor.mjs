@@ -3,7 +3,7 @@ import { loadConfig, PROVIDERS } from "../config.mjs";
 import { PROVIDER_REGISTRY } from "../providers/index.mjs";
 import { currentScheduler } from "../scheduler/index.mjs";
 import { resolveNpxPath, GITHUB_SPEC, jobPinnedRetention } from "../scheduler/common.mjs";
-import { readLastRun } from "../utils/last-run.mjs";
+import { readLastRun, jobFailedAfterLastRun } from "../utils/last-run.mjs";
 import { readClaudeSettings } from "../providers/claude-code-settings.mjs";
 import { providerPolicy } from "../utils/provider-policy.mjs";
 
@@ -115,10 +115,27 @@ export function checkJobRetention({ installed = false, jobText = null, configRet
 
 /**
  * Last exit: prefer last-run.json exitCode; else scheduler lastExitCode.
+ * A scheduled job that failed after last-run.json was written (it never
+ * reached the cleanup) wins over the older last-run result.
  * Missing → status `--` (not a failure). Non-zero → `!!`.
- * @param {{ lastRun?: object|null, scheduleLastExitCode?: number|null }} opts
+ * @param {{ lastRun?: object|null, scheduleLastExitCode?: number|null, scheduleLastRun?: Date|null }} opts
  */
-export function checkLastExit({ lastRun = null, scheduleLastExitCode = null } = {}) {
+export function checkLastExit({
+  lastRun = null,
+  scheduleLastExitCode = null,
+  scheduleLastRun = null,
+} = {}) {
+  const failedJob = jobFailedAfterLastRun({ lastRun, scheduleLastRun, scheduleLastExitCode });
+  if (failedJob !== null) {
+    return {
+      id: "lastExit",
+      label: "Last exit",
+      status: "!!",
+      detail: `${failedJob} (job failed before run; last-run.json is from an earlier run)`,
+      fix: "run: npx -y github:ishizakahiroshi/ai-log-clean run --dry-run",
+    };
+  }
+
   let code = null;
   if (
     lastRun != null &&
@@ -278,6 +295,7 @@ export async function run(_argv) {
     checkLastExit({
       lastRun,
       scheduleLastExitCode: schedule.lastExitCode ?? null,
+      scheduleLastRun: schedule.lastRun ?? null,
     }),
   );
 

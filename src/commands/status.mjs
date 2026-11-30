@@ -7,6 +7,7 @@ import {
   defaultLastRunPath,
   readHistory,
   defaultHistoryPath,
+  jobFailedAfterLastRun,
 } from "../utils/last-run.mjs";
 import { formatSize } from "../utils/fs.mjs";
 
@@ -39,7 +40,7 @@ export function formatStatusLines({
   const scheduleText = formatSchedule(schedule);
   const nextText = formatWhen(schedule.nextRun, now);
   const lastText = formatWhen(schedule.lastRun, now);
-  const resultText = formatResult(lastRun);
+  const resultText = formatResult(lastRun, schedule);
 
   return [
     line("Schedule", scheduleText),
@@ -147,8 +148,16 @@ function formatWhen(date, now) {
 /**
  * Real cleanup runs only (`dryRun !== true`). Missing / dry-run → "—".
  * Shape: `exit N · archived|deleted X files · <formatSize(bytes)>`
+ * A scheduled job that failed after last-run.json was written is shown as
+ * `exit N · job failed before run`, so Result matches the Last line.
  */
-function formatResult(lastRun) {
+function formatResult(lastRun, schedule = {}) {
+  const failedJob = jobFailedAfterLastRun({
+    lastRun,
+    scheduleLastRun: schedule.lastRun ?? null,
+    scheduleLastExitCode: schedule.lastExitCode ?? null,
+  });
+  if (failedJob !== null) return `exit ${failedJob} · job failed before run`;
   if (lastRun == null || typeof lastRun !== "object") return "—";
   if (lastRun.dryRun === true) return "—";
 
