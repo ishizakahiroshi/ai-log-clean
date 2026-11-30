@@ -54,6 +54,11 @@ versions.
   scheduled job always runs the `main` HEAD and does not pass
   `--max-deletes`. The pinned `install` example and the safety trade-off
   text now say so.
+- Linux: `disable` now disables the systemd timer instead of only stopping
+  it, so the daily run no longer comes back after the next login or reboot,
+  and `status` / `doctor` show `enabled` only when the timer is set to come
+  back after login, not merely because it is running. If you ran `disable`
+  with an earlier version, run `disable` once more.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).

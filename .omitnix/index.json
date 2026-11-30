@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "264e2877fee500d98a67f105f35562e596ff06a5",
+    "commit": "46f0a0dd3c7fb7984badc3518c4842b98521a1c9",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 85,
-    "analyzed": 58,
+    "discovered": 86,
+    "analyzed": 59,
     "unresolved": 0,
     "unknown": 0,
     "unclaimed": 27,
@@ -1983,6 +1983,36 @@
         "summary": {
           "state": "value",
           "value": "Archive / delete must stop at the same link boundary that restore uses:"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "tests/linux-disable.test.mjs",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Linux `disable` must drop the timer's enable mark, not just stop it, and"
         },
         "authentication": {
           "state": "not_configured"
