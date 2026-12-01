@@ -54,6 +54,10 @@ versions.
   together under `budget_bytes` / `--budget` and `--max-deletes`: the group
   is judged by its newest file and moved whole or left for a later run,
   instead of the `.db` being moved on its own.
+- `package.json` no longer has a `prepare` script, so fetching the package
+  with `npx -y github:...` (including every scheduled run) no longer installs
+  devDependencies and runs husky. Developers run `npm run hooks` once after
+  cloning to set up the pre-commit hook.
 - README: a commit pinned in the `npx` spec applies only to that command; the
   scheduled job always runs the `main` HEAD and does not pass
   `--max-deletes`. The pinned `install` example and the safety trade-off

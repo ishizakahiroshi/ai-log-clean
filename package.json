@@ -12,7 +12,7 @@
     "test": "node --test tests/*.test.mjs",
     "scan": "node scripts/secrets-scan.dual.mjs --staged",
     "scan:all": "node scripts/secrets-scan.dual.mjs --all-tracked",
-    "prepare": "husky"
+    "hooks": "husky"
   },
   "author": "ishizakahiroshi <ishizakahiroshi.dev@gmail.com>",
   "license": "MIT",

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "65ba78f96972ceabc3613cb6d84fc6166ea86cfd",
+    "commit": "200175aed4f6a8d665f78de415063c5725c3595b",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 91,
-    "analyzed": 64,
+    "discovered": 92,
+    "analyzed": 65,
     "unresolved": 0,
     "unknown": 0,
     "unclaimed": 27,
@@ -2103,6 +2103,36 @@
         "summary": {
           "state": "value",
           "value": "`list` marks a provider \"! heavy\" when its oldest entry is past that"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "tests/package-scripts.test.mjs",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Every scheduled run fetches this repository with `npx -y github:...`."
         },
         "authentication": {
           "state": "not_configured"
