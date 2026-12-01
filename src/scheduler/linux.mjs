@@ -10,7 +10,7 @@
  * `loginctl enable-linger` ourselves.
  */
 
-import { mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +23,9 @@ import {
 } from "./common.mjs";
 
 export const UNIT_NAME = TASK_LABEL;
+
+/** Indirection so tests can stand in for `systemctl` without a real systemd. */
+export const deps = { runCommand };
 
 function unitDir() {
   return join(homedir(), ".config", "systemd", "user");
@@ -37,7 +40,7 @@ function timerPath() {
 }
 
 async function systemctl(args) {
-  return runCommand("systemctl", ["--user", ...args]);
+  return deps.runCommand("systemctl", ["--user", ...args]);
 }
 
 export async function install(opts) {
@@ -47,6 +50,7 @@ export async function install(opts) {
     npxPath,
     retentionDays: opts.retentionDays,
     delete: Boolean(opts.delete),
+    ref: opts.ref,
     at: opts.at,
   });
 
@@ -96,25 +100,26 @@ export async function uninstall() {
   await systemctl(["daemon-reload"]).catch(() => {});
 }
 
+// `disable --now` removes the enable mark as well as stopping the timer. A bare
+// `stop` leaves it enabled, so timers.target restarts it at the next login or
+// boot (and Persistent=true then runs the missed day at once).
 export async function disable() {
-  const r = await systemctl(["stop", `${UNIT_NAME}.timer`]);
+  const r = await systemctl(["disable", "--now", `${UNIT_NAME}.timer`]);
   if (r.code !== 0) {
     throw new Error(
-      `systemctl --user stop ${UNIT_NAME}.timer failed: ${(r.stderr || r.stdout).trim()}`,
+      `systemctl --user disable --now ${UNIT_NAME}.timer failed: ${(r.stderr || r.stdout).trim()}`,
     );
   }
 }
 
+// Always `enable --now`: a bare `start` would succeed without restoring the
+// enable mark that `disable` removed.
 export async function enable() {
-  const r = await systemctl(["start", `${UNIT_NAME}.timer`]);
-  if (r.code !== 0) {
-    // if units missing, enable --now after install is the right path
-    const e = await systemctl(["enable", "--now", `${UNIT_NAME}.timer`]);
-    if (e.code !== 0) {
-      throw new Error(
-        `systemctl --user start/enable ${UNIT_NAME}.timer failed: ${(r.stderr || e.stderr || "").trim()}`,
-      );
-    }
+  const e = await systemctl(["enable", "--now", `${UNIT_NAME}.timer`]);
+  if (e.code !== 0) {
+    throw new Error(
+      `systemctl --user enable --now ${UNIT_NAME}.timer failed: ${(e.stderr || e.stdout || "").trim()}`,
+    );
   }
 }
 
@@ -124,11 +129,11 @@ export async function status() {
     return { installed: false, enabled: false };
   }
 
-  const isActive = await systemctl(["is-active", `${UNIT_NAME}.timer`]);
+  // "enabled" means the timer comes back after login / reboot (the enable
+  // mark), not that it happens to be running right now.
   const isEnabled = await systemctl(["is-enabled", `${UNIT_NAME}.timer`]);
-  const active = (isActive.stdout || "").trim() === "active";
   const enabledOut = (isEnabled.stdout || "").trim();
-  const enabled = enabledOut === "enabled" || enabledOut === "static" || active;
+  const enabled = enabledOut === "enabled" || enabledOut === "static";
 
   // list-timers for next/last
   const timers = await systemctl([
@@ -179,6 +184,15 @@ export async function status() {
     lastRun,
     lastExitCode,
   };
+}
+
+/** Text of the registered job (systemd service unit), or null if absent. */
+export async function readRegisteredJob() {
+  try {
+    return await readFile(servicePath(), "utf8");
+  } catch {
+    return null;
+  }
 }
 
 /**

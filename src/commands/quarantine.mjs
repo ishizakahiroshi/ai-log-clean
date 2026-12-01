@@ -10,12 +10,18 @@
  */
 
 import { parseArgs } from "node:util";
-import { readdir, stat, mkdir, rename, rm, rmdir, cp } from "node:fs/promises";
+import { readdir, stat, lstat, mkdir, mkdtemp, rename, link, rm, rmdir, cp } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, relative, dirname, basename, isAbsolute } from "node:path";
 
 import { QUARANTINE_DIR, PROVIDERS } from "../config.mjs";
-import { walkFiles, formatSize } from "../utils/fs.mjs";
+import {
+  walkFiles,
+  formatSize,
+  assertNoLinksBelowRoot,
+  assertRealpathInside,
+  PathBoundaryError,
+} from "../utils/fs.mjs";
 import {
   QUARANTINE_RETENTION_DAYS,
   pruneQuarantine,
@@ -79,12 +85,25 @@ export function defaultProviderRoots() {
  * @returns {string}
  */
 export function resolveProviderSourceRoot(provider, rel, providerRoots = defaultProviderRoots()) {
-  const entry = providerRoots[provider];
+  // Own keys only: a quarantine directory named after an Object.prototype
+  // member (__proto__, toString, constructor, ...) is not a provider.
+  const entry = Object.hasOwn(providerRoots, provider) ? providerRoots[provider] : undefined;
   if (entry == null) {
-    throw new Error(`unknown provider for restore: ${provider}`);
+    throw restoreRootError(`unknown provider for restore: ${provider}`, "unknown-provider");
   }
-  if (typeof entry === "function") return entry(rel);
-  return String(entry);
+  const root = typeof entry === "function" ? entry(rel) : entry;
+  // A relative root would resolve against the current directory.
+  if (typeof root !== "string" || !isAbsolute(root)) {
+    throw restoreRootError(`restore root for ${provider} is not an absolute path`, "relative-root");
+  }
+  return root;
+}
+
+/** Error carrying a short, path-free `reason` for the restore failure counts. */
+function restoreRootError(message, reason) {
+  const err = new Error(message);
+  err.reason = reason;
+  return err;
 }
 
 /**
@@ -180,18 +199,94 @@ export function formatQuarantineList(batches) {
  * @param {string} source
  * @param {string} dest
  */
-async function moveBack(source, dest, force = false) {
-  await ensureDestinationParent(dirname(dest), force);
+async function moveBack(source, dest, sourceRoot, force = false) {
+  const parentBackup = await ensureDestinationParent(dirname(dest), force);
   try {
-    await rename(source, dest);
+    // Parents may have been created just now: re-check right before writing.
+    await assertNoLinksBelowRoot(dest, sourceRoot);
+    await assertRealpathInside(dirname(dest), sourceRoot, { allowEqual: true });
+    await moveBackPrepared(source, dest, sourceRoot, force);
+  } catch (err) {
+    if (parentBackup) await restoreParentBackup(parentBackup);
+    throw err;
+  }
+  if (parentBackup) await rm(parentBackup.backupDir, { recursive: true, force: true });
+}
+
+async function moveBackPrepared(source, dest, sourceRoot, force) {
+  try {
+    if (force) await rename(source, dest);
+    else await installWithoutOverwrite(source, dest);
   } catch (err) {
     if (err && /** @type {{ code?: string }} */ (err).code === "EXDEV") {
-      await cp(source, dest, { recursive: true, force: false, errorOnExist: true });
-      await rm(source, { recursive: true, force: true });
+      // Copy to a private sibling first. A failed copy must neither leave a
+      // partial destination nor destroy the destination of a forced restore.
+      const stagingDir = await mkdtemp(join(dirname(dest), ".alc-restore-"));
+      const staged = join(stagingDir, "payload");
+      try {
+        await cp(source, staged, { recursive: true, force: false, errorOnExist: true });
+        await assertNoLinksBelowRoot(dest, sourceRoot);
+        await installRestoredPath(staged, dest, force);
+        await rm(source, { recursive: true, force: true });
+      } finally {
+        await rm(stagingDir, { recursive: true, force: true });
+      }
+    } else if (force && existsSync(dest) && (await lstat(dest)).isDirectory()) {
+      // rename can replace files, but not a destination directory.
+      await assertNoLinksBelowRoot(dest, sourceRoot);
+      await installRestoredPath(source, dest, force);
     } else {
       throw err;
     }
   }
+}
+
+/** Restore walks regular files, so a hard link gives atomic no-clobber
+ * placement on the destination volume. rename alone can overwrite a file
+ * created after preflight. EXDEV is handled by staging on that volume. */
+async function installWithoutOverwrite(source, dest) {
+  if (!(await lstat(source)).isFile()) throw new Error("restore source is not a regular file");
+  await link(source, dest);
+  await rm(source, { force: true });
+}
+
+/** Keep an existing forced target available until replacement succeeds. */
+async function installRestoredPath(source, dest, force) {
+  if (!force) {
+    await installWithoutOverwrite(source, dest);
+    return;
+  }
+  if (!existsSync(dest)) {
+    await rename(source, dest);
+    return;
+  }
+  const backupDir = await mkdtemp(join(dirname(dest), ".alc-previous-"));
+  const backup = join(backupDir, "payload");
+  let cleanup = true;
+  try {
+    await rename(dest, backup);
+    try {
+      await rename(source, dest);
+    } catch (err) {
+      try {
+        await rename(backup, dest);
+      } catch {
+        // A concurrent destination change can also block rollback. Preserve
+        // the old content in the backup rather than deleting the only copy.
+        cleanup = false;
+      }
+      throw err;
+    }
+  } finally {
+    if (cleanup) await rm(backupDir, { recursive: true, force: true });
+  }
+}
+
+/** Short, path-free label for a restore failure (shown as a count by kind). */
+function failureReason(err) {
+  if (err instanceof PathBoundaryError) return err.reason;
+  if (err && typeof err.code === "string") return err.code;
+  return "error";
 }
 
 /** Ensure a file-vs-directory collision in a destination parent is handled
@@ -204,14 +299,45 @@ async function ensureDestinationParent(dir, force) {
     current = parent;
   }
 
+  let backup = null;
   if (existsSync(current)) {
     const s = await stat(current);
     if (!s.isDirectory()) {
       if (!force) throw new Error("destination parent is not a directory");
-      await rm(current, { recursive: true, force: true });
+      const backupDir = await mkdtemp(join(dirname(current), ".alc-parent-"));
+      backup = { backupDir, payload: join(backupDir, "payload"), original: current, dir };
+      try {
+        await rename(current, backup.payload);
+      } catch (err) {
+        await rmdir(backupDir);
+        throw err;
+      }
     }
   }
-  await mkdir(dir, { recursive: true, mode: 0o700 });
+  try {
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+  } catch (err) {
+    if (backup) await restoreParentBackup(backup);
+    throw err;
+  }
+  return backup;
+}
+
+/** Roll back only empty directories created in place of a parent file. If a
+ * concurrent writer populated one, preserve the backup instead of deleting it. */
+async function restoreParentBackup(backup) {
+  let current = backup.dir;
+  while (true) {
+    try {
+      await rmdir(current);
+    } catch (err) {
+      if (err?.code !== "ENOENT") return;
+    }
+    if (current === backup.original) break;
+    current = dirname(current);
+  }
+  await rename(backup.payload, backup.original);
+  await rmdir(backup.backupDir);
 }
 
 /**
@@ -288,6 +414,12 @@ export async function restoreFromQuarantine(opts) {
   let skipped = 0;
   let failed = 0;
   let bytes = 0;
+  /** @type {Record<string, number>} */
+  const reasons = {};
+  const fail = (reason) => {
+    failed += 1;
+    reasons[reason] = (reasons[reason] ?? 0) + 1;
+  };
 
   for (const e of entries) {
     if (!e.isDirectory()) continue;
@@ -298,23 +430,34 @@ export async function restoreFromQuarantine(opts) {
     for await (const source of walkFiles(providerDir)) {
       const rel = relative(providerDir, source);
       if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
-        failed += 1;
+        fail("escape");
         continue;
       }
 
       let sourceRoot;
       try {
         sourceRoot = resolveProviderSourceRoot(provider, rel, providerRoots);
-      } catch {
-        failed += 1;
+      } catch (err) {
+        fail(typeof err?.reason === "string" ? err.reason : failureReason(err));
         continue;
       }
 
       const dest = join(sourceRoot, rel);
-      // Refuse restore targets that escape the provider root (symlink / .. tricks)
+      // Refuse restore targets that escape the provider root (.. tricks)
       const destRel = relative(sourceRoot, dest);
       if (destRel.startsWith("..") || isAbsolute(destRel)) {
-        failed += 1;
+        fail("escape");
+        continue;
+      }
+
+      // Links are refused only below the roots: the provider root (and the
+      // quarantine root) may be a link the user set up, and archive moved
+      // the entry out through that same link.
+      try {
+        await assertNoLinksBelowRoot(source, quarantineRoot);
+        await assertNoLinksBelowRoot(dest, sourceRoot);
+      } catch (err) {
+        fail(failureReason(err));
         continue;
       }
 
@@ -327,8 +470,8 @@ export async function restoreFromQuarantine(opts) {
       try {
         const s = await stat(source);
         size = s.size;
-      } catch {
-        failed += 1;
+      } catch (err) {
+        fail(failureReason(err));
         continue;
       }
 
@@ -339,12 +482,12 @@ export async function restoreFromQuarantine(opts) {
       }
 
       try {
-        if (existsSync(dest)) await rm(dest, { recursive: true, force: true });
-        await moveBack(source, dest, force);
+        await moveBack(source, dest, sourceRoot, force);
         restored += 1;
         bytes += size;
-      } catch {
-        failed += 1;
+      } catch (err) {
+        if (!force && err?.code === "EEXIST") skipped += 1;
+        else fail(failureReason(err));
       }
     }
   }
@@ -355,23 +498,33 @@ export async function restoreFromQuarantine(opts) {
     // empty shells, leave parent quarantineRoot alone (other dates may exist).
   }
 
-  return { restored, skipped, failed, bytes, dryRun };
+  return { restored, skipped, failed, bytes, dryRun, reasons };
+}
+
+/** " (linked-path 2, EACCES 1)" or "" when no reason was recorded. */
+function formatFailureReasons(reasons) {
+  const parts = Object.entries(reasons ?? {})
+    .filter(([, n]) => n > 0)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([reason, n]) => `${reason} ${n}`);
+  return parts.length > 0 ? ` (${parts.join(", ")})` : "";
 }
 
 /**
- * @param {{ restored: number, skipped: number, failed: number, bytes: number, dryRun: boolean }} r
+ * @param {{ restored: number, skipped: number, failed: number, bytes: number, dryRun: boolean, reasons?: Record<string, number> }} r
  * @returns {string}
  */
 export function formatRestoreReport(r) {
+  const why = formatFailureReasons(r.reasons);
   if (r.dryRun) {
     return (
       `Would restore ${r.restored} file(s) (${formatSize(r.bytes)}), ` +
-      `skip ${r.skipped} (destination exists), fail ${r.failed}\n`
+      `skip ${r.skipped} (destination exists), fail ${r.failed}${why}\n`
     );
   }
   return (
     `Restored ${r.restored} file(s) (${formatSize(r.bytes)}), ` +
-    `skipped ${r.skipped} (destination exists), failed ${r.failed}\n`
+    `skipped ${r.skipped} (destination exists), failed ${r.failed}${why}\n`
   );
 }
 
@@ -386,7 +539,8 @@ export async function run(argv) {
         "dry-run": { type: "boolean", default: false },
         force: { type: "boolean", default: false },
       },
-      strict: false,
+      // strict: a typo such as `prune --dryrun` must not run a real prune.
+      strict: true,
       allowPositionals: true,
     }));
   } catch (err) {
@@ -425,8 +579,8 @@ export async function run(argv) {
       return 2;
     }
 
-    const onlyProvider = values.provider ? String(values.provider) : null;
-    if (onlyProvider && !PROVIDERS.includes(onlyProvider)) {
+    const onlyProvider = values.provider !== undefined ? String(values.provider) : null;
+    if (onlyProvider !== null && !PROVIDERS.includes(onlyProvider)) {
       process.stderr.write(
         `--provider must be one of: ${PROVIDERS.join(", ")} (got ${JSON.stringify(onlyProvider)})\n`,
       );

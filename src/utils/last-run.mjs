@@ -52,6 +52,37 @@ export async function readLastRun(opts = {}) {
 }
 
 /**
+ * Exit code of a scheduled job that failed after the last recorded run, or
+ * null. last-run.json is written only by a run that reached the end, so a
+ * non-zero scheduler result for a start newer than last-run.json's finishedAt
+ * means that job failed before the cleanup ran (npx fetch, PowerShell, config
+ * load, ...). Without both timestamps nothing can be compared → null.
+ *
+ * @param {{ lastRun?: object|null, scheduleLastRun?: Date|string|null, scheduleLastExitCode?: number|null }} opts
+ * @returns {number|null}
+ */
+export function jobFailedAfterLastRun({
+  lastRun = null,
+  scheduleLastRun = null,
+  scheduleLastExitCode = null,
+} = {}) {
+  if (scheduleLastExitCode === null || scheduleLastExitCode === undefined) return null;
+  const code = Number(scheduleLastExitCode);
+  if (!Number.isFinite(code) || code === 0) return null;
+  const started = toTime(scheduleLastRun);
+  const finished =
+    lastRun && typeof lastRun === "object" ? toTime(lastRun.finishedAt) : null;
+  if (started === null || finished === null) return null;
+  return started > finished ? code : null;
+}
+
+function toTime(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const t = (value instanceof Date ? value : new Date(value)).getTime();
+  return Number.isNaN(t) ? null : t;
+}
+
+/**
  * Write last-run summary (mkdir -p parent). Failures are swallowed.
  * @param {object} summary
  * @param {{ path?: string }} [opts]

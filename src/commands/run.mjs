@@ -9,7 +9,9 @@
  *   - --dry-run: report only, change nothing
  *
  * Safety knobs:
- *   - --max-deletes N caps the number of items acted on this pass.
+ *   - --max-deletes N caps the number of items acted on this pass. Items
+ *     sharing a groupKey (an Antigravity SQLite triple) are admitted only
+ *     when the whole group fits under the remaining cap.
  *   - Quarantine entries older than 30 days are removed at the start of
  *     each run (only when not --dry-run).
  */
@@ -28,7 +30,7 @@ import {
 import { PROVIDER_REGISTRY } from "../providers/index.mjs";
 import {
   moveToQuarantine,
-  removePath,
+  removeWithinRoot,
   formatSize,
   todayStamp,
 } from "../utils/fs.mjs";
@@ -39,6 +41,7 @@ import { appendHistory } from "../utils/last-run.mjs";
 import { QUARANTINE_RETENTION_DAYS, pruneQuarantine } from "../utils/quarantine.mjs";
 import {
   budgetCandidateKey,
+  groupCandidateUnits,
   parseByteSize,
   selectBudgetCandidates,
 } from "../utils/budget.mjs";
@@ -148,8 +151,15 @@ export function formatRunReport({
   return chunks.join("");
 }
 
-export async function run(argv) {
-  const { values } = parseArgs({
+/**
+ * Strict parse of `run` options. Throws on an unknown flag (a typo such as
+ * `--dryrun` must not fall through to a real run) and on a value attached to
+ * a boolean flag (`--delete=false` must not turn delete mode on).
+ *
+ * @param {string[]} argv
+ */
+export function parseRunArgs(argv) {
+  return parseArgs({
     args: argv,
     options: {
       "dry-run": { type: "boolean", default: false },
@@ -160,12 +170,24 @@ export async function run(argv) {
       provider: { type: "string" },
       "max-deletes": { type: "string" },
     },
-    strict: false,
+    strict: true,
     allowPositionals: false,
   });
+}
+
+export async function run(argv) {
+  let values;
+  try {
+    ({ values } = parseRunArgs(argv));
+  } catch (err) {
+    process.stderr.write(
+      `${err instanceof Error ? err.message : String(err)}\nSee 'ai-log-clean --help' for usage.\n`,
+    );
+    return 2;
+  }
 
   const cfg = await loadConfig();
-  if (values["retention-days"]) {
+  if (values["retention-days"] !== undefined) {
     const n = Number.parseInt(String(values["retention-days"]), 10);
     if (!Number.isFinite(n) || n < 1) {
       process.stderr.write(`--retention-days must be a positive integer\n`);
@@ -181,11 +203,11 @@ export async function run(argv) {
       return 2;
     }
   }
-  if (values.delete) {
+  if (values.delete === true) {
     cfg.defaults.delete = true;
   }
   let maxDeletes = Infinity;
-  if (values["max-deletes"]) {
+  if (values["max-deletes"] !== undefined) {
     const n = Number.parseInt(String(values["max-deletes"]), 10);
     if (!Number.isFinite(n) || n < 0) {
       process.stderr.write(`--max-deletes must be a non-negative integer\n`);
@@ -193,8 +215,8 @@ export async function run(argv) {
     }
     maxDeletes = n;
   }
-  const onlyProvider = values.provider ? String(values.provider) : null;
-  if (onlyProvider && !PROVIDERS.includes(onlyProvider)) {
+  const onlyProvider = values.provider !== undefined ? String(values.provider) : null;
+  if (onlyProvider !== null && !PROVIDERS.includes(onlyProvider)) {
     process.stderr.write(
       `--provider must be one of: ${PROVIDERS.join(", ")} (got ${JSON.stringify(onlyProvider)})\n`,
     );
@@ -312,39 +334,53 @@ export async function run(argv) {
       let bytesActed = 0;
 
       if (!dryRun) {
-        for (const c of candidates) {
+        // Candidates sharing a groupKey (an Antigravity SQLite .db/-wal/-shm
+        // triple) are one unit: the --max-deletes cap admits a unit only when
+        // all of it fits, and a failure on one member leaves the rest of the
+        // unit in place so the group is never split across runs.
+        const units = groupCandidateUnits(
+          candidates.map((candidate) => ({ provider, candidate })),
+        );
+        for (const unit of units) {
           if (remainingBudget <= 0) {
-            if (candidates.length > acted) capped = true;
+            capped = true;
             break;
           }
-          try {
-            if (deleteMode) {
-              await removePath(c.path);
-            } else {
-              await moveToQuarantine({
-                source: c.path,
-                sourceRoot: c.root,
-                provider,
-                quarantineRoot: QUARANTINE_DIR,
-                today,
-              });
+          if (unit.length > remainingBudget) {
+            capped = true;
+            continue;
+          }
+          for (const { candidate: c } of unit) {
+            try {
+              if (deleteMode) {
+                await removeWithinRoot({ source: c.path, sourceRoot: c.root });
+              } else {
+                await moveToQuarantine({
+                  source: c.path,
+                  sourceRoot: c.root,
+                  provider,
+                  quarantineRoot: QUARANTINE_DIR,
+                  today,
+                });
+              }
+              acted++;
+              bytesActed += c.size;
+              remainingBudget--;
+            } catch (err) {
+              // Per-item failure must surface as a non-zero exit so a
+              // scheduled run does not look "clean" when it silently
+              // skipped half the candidates (e.g. permission / EXDEV).
+              worstExit = 1;
+              // Mask the full path: log only the basename + kind so a captured
+              // stderr does not leak the absolute project / session layout.
+              // Prefer err.message only when it has no absolute-looking path
+              // fragments; otherwise fall back to err.code / a short label.
+              const msg = sanitizeErrorMessage(err);
+              process.stderr.write(
+                `    ${provider}: ${c.kind} ${basename(c.path)} — ${msg}\n`,
+              );
+              break;
             }
-            acted++;
-            bytesActed += c.size;
-            remainingBudget--;
-          } catch (err) {
-            // Per-item failure must surface as a non-zero exit so a
-            // scheduled run does not look "clean" when it silently
-            // skipped half the candidates (e.g. permission / EXDEV).
-            worstExit = 1;
-            // Mask the full path: log only the basename + kind so a captured
-            // stderr does not leak the absolute project / session layout.
-            // Prefer err.message only when it has no absolute-looking path
-            // fragments; otherwise fall back to err.code / a short label.
-            const msg = sanitizeErrorMessage(err);
-            process.stderr.write(
-              `    ${provider}: ${c.kind} ${basename(c.path)} — ${msg}\n`,
-            );
           }
         }
       } else if (Number.isFinite(maxDeletes) && candidates.length > maxDeletes) {

@@ -68,6 +68,7 @@ ai-log-clean/
 
 開発者向け:
 
+- clone 直後に 1 回: `npm install` のあと `npm run hooks`（pre-commit の hook を入れる。`prepare` は置かない。`npx -y github:...` の取得のたびに利用者の PC で devDependencies を入れて実行させないため）
 - ローカルで実行: `node src/cli.mjs --dry-run` または `bun src/cli.mjs --dry-run`
 - テスト実行: `node --test tests/unit.test.mjs`
 - secrets-scan 手動実行: `node scripts/secrets-scan.dual.mjs --native-only --staged`（doxguard）

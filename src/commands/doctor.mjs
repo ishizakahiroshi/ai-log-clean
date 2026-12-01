@@ -2,8 +2,8 @@
 import { loadConfig, PROVIDERS } from "../config.mjs";
 import { PROVIDER_REGISTRY } from "../providers/index.mjs";
 import { currentScheduler } from "../scheduler/index.mjs";
-import { resolveNpxPath, GITHUB_SPEC } from "../scheduler/common.mjs";
-import { readLastRun } from "../utils/last-run.mjs";
+import { resolveNpxPath, GITHUB_SPEC, jobPinnedRetention } from "../scheduler/common.mjs";
+import { readLastRun, jobFailedAfterLastRun } from "../utils/last-run.mjs";
 import { readClaudeSettings } from "../providers/claude-code-settings.mjs";
 import { providerPolicy } from "../utils/provider-policy.mjs";
 
@@ -93,11 +93,49 @@ export function checkSchedule(schedule = {}) {
 }
 
 /**
- * Last exit: prefer last-run.json exitCode; else scheduler lastExitCode.
- * Missing → status `--` (not a failure). Non-zero → `!!`.
- * @param {{ lastRun?: object|null, scheduleLastExitCode?: number|null }} opts
+ * A job registered by an older install pins `--retention-days N`, which
+ * overrides config.toml [defaults] retention_days on every daily run.
+ * Returns one informational row, or null when nothing is pinned.
+ *
+ * @param {{ installed?: boolean, jobText?: string | null, configRetentionDays?: number | null }} opts
  */
-export function checkLastExit({ lastRun = null, scheduleLastExitCode = null } = {}) {
+export function checkJobRetention({ installed = false, jobText = null, configRetentionDays = null } = {}) {
+  if (!installed) return null;
+  const pinned = jobPinnedRetention(jobText);
+  if (pinned === null) return null;
+  const cfgPart =
+    configRetentionDays != null ? ` (config.toml default ${configRetentionDays}d is not used)` : "";
+  return {
+    id: "jobRetention",
+    label: "Job",
+    status: "--",
+    detail: `scheduled run pins --retention-days ${pinned}${cfgPart}; re-run install without --retention-days to follow config.toml`,
+  };
+}
+
+/**
+ * Last exit: prefer last-run.json exitCode; else scheduler lastExitCode.
+ * A scheduled job that failed after last-run.json was written (it never
+ * reached the cleanup) wins over the older last-run result.
+ * Missing → status `--` (not a failure). Non-zero → `!!`.
+ * @param {{ lastRun?: object|null, scheduleLastExitCode?: number|null, scheduleLastRun?: Date|null }} opts
+ */
+export function checkLastExit({
+  lastRun = null,
+  scheduleLastExitCode = null,
+  scheduleLastRun = null,
+} = {}) {
+  const failedJob = jobFailedAfterLastRun({ lastRun, scheduleLastRun, scheduleLastExitCode });
+  if (failedJob !== null) {
+    return {
+      id: "lastExit",
+      label: "Last exit",
+      status: "!!",
+      detail: `${failedJob} (job failed before run; last-run.json is from an earlier run)`,
+      fix: "run: npx -y github:ishizakahiroshi/ai-log-clean run --dry-run",
+    };
+  }
+
   let code = null;
   if (
     lastRun != null &&
@@ -257,6 +295,7 @@ export async function run(_argv) {
     checkLastExit({
       lastRun,
       scheduleLastExitCode: schedule.lastExitCode ?? null,
+      scheduleLastRun: schedule.lastRun ?? null,
     }),
   );
 
@@ -270,6 +309,22 @@ export async function run(_argv) {
     configErr = err;
   }
   results.push(checkConfig({ ok: configOk, error: configErr }));
+
+  let jobText = null;
+  try {
+    const scheduler = currentScheduler();
+    if (typeof scheduler.readRegisteredJob === "function") {
+      jobText = await scheduler.readRegisteredJob();
+    }
+  } catch {
+    jobText = null;
+  }
+  const jobRetention = checkJobRetention({
+    installed: Boolean(schedule.installed),
+    jobText,
+    configRetentionDays: cfg?.defaults?.retentionDays ?? null,
+  });
+  if (jobRetention) results.push(jobRetention);
 
   let claudeInfo = null;
   let claudeError = null;

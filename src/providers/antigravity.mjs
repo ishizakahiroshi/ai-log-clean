@@ -10,8 +10,9 @@
  *
  * We treat brain/<id>/ as a per-session directory (judged by latest
  * descendant mtime), each conversations/<id> SQLite *group* as a unit
- * (`.db` + matching `.db-shm` / `.db-wal` share the same max-mtime so a
- * partially-old triple is never half-archived), and each log/cli-*.log as
+ * (`.db` + matching `.db-shm` / `.db-wal` share the same max-mtime and a
+ * `groupKey`, so a partially-old triple is never half-archived — also under
+ * a capacity budget or --max-deletes), and each log/cli-*.log as
  * an individual file. All three are archived under the same provider
  * sourceRoot so the quarantine tree preserves their layout.
  *
@@ -87,15 +88,23 @@ async function scanConversationGroups(cutoff, out) {
     const ms = s.mtime.getTime();
     if (ms > g.maxMs) g.maxMs = ms;
   }
-  for (const g of groups.values()) {
+  for (const [key, g] of groups) {
     if (g.maxMs < cutoff.getTime()) {
-      for (const f of g.files) {
+      // Every member carries the group's newest time and a shared groupKey so
+      // budget selection and the --max-deletes cap in `run` handle the group
+      // as one unit (even when the caller re-filters by lastWriteTime). The
+      // `.db` sorts first, so a failure on the main file stops the group
+      // before its -shm / -wal are touched.
+      const lastWriteTime = new Date(g.maxMs);
+      const files = [...g.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      for (const f of files) {
         out.push({
           path: f.path,
           kind: "file",
-          lastWriteTime: f.mtime,
+          lastWriteTime,
           size: f.size,
           root,
+          groupKey: `conversations/${key}`,
         });
       }
     }

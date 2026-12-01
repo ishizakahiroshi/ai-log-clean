@@ -39,7 +39,9 @@ Usage:
 Subcommands:
   install     Register a daily cleanup job on this OS
               --at HH:MM            time of day (default 12:00)
-              --retention-days N    default 60
+              --retention-days N    pin N into the job (default: read config.toml)
+              --ref COMMIT          pin the job to one commit, 7-40 hex digits
+                                    (default: run the main HEAD of each day)
               --yes                 skip interactive prompts
   uninstall   Remove the schedule
               --purge               also remove ~/.ai-log-clean/ config + logs
@@ -88,6 +90,7 @@ const OPTIONS_WITH_VALUE = new Set([
   "--budget",
   "--provider",
   "--max-deletes",
+  "--ref",
 ]);
 
 /**

@@ -3,7 +3,8 @@
  *
  * Contract (all platforms):
  *   - Daily user-scope job (no admin / sudo / UAC)
- *   - Invokes: <npx> -y github:ishizakahiroshi/ai-log-clean run [--retention-days N] [--delete]
+ *   - Invokes: <npx> -y github:ishizakahiroshi/ai-log-clean[#<commit>] run [--retention-days N] [--delete]
+ *     (--retention-days only when install was given one; #<commit> only with install --ref)
  *   - Recommended runner is always npx -y (bunx GitHub cache is sticky; see README)
  */
 
@@ -14,18 +15,60 @@ import { join, dirname, delimiter, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 
+// Without `install --ref`, the scheduled job fetches the `main` HEAD of the
+// day, even when `install` itself ran from a pinned commit (README documents
+// this). With `--ref <commit>` the job fetches `GITHUB_SPEC#<commit>`.
 export const GITHUB_SPEC = "github:ishizakahiroshi/ai-log-clean";
 export const TASK_LABEL = "ai-log-clean";
 
+const REF_RE = /^[0-9a-fA-F]{7,40}$/;
+
+/**
+ * Check an `install --ref` value: a commit id of 7-40 hex digits, nothing
+ * else (no branch / tag names, no spaces, no shell or XML characters). The
+ * value ends up inside run.ps1, a LaunchAgent plist and a systemd unit, so it
+ * is refused rather than escaped.
+ * @param {string | undefined} ref
+ * @returns {string | undefined} lowercased commit id, or undefined when not given
+ */
+export function normalizeRef(ref) {
+  if (ref === undefined || ref === null) return undefined;
+  const s = String(ref);
+  if (!REF_RE.test(s)) {
+    throw new Error("--ref must be a commit id of 7-40 hex digits (for example 0a1b2c3)");
+  }
+  return s.toLowerCase();
+}
+
 /**
  * Build the argv that follows `npx` for a scheduled `run`.
- * @param {{ retentionDays: number, delete?: boolean }} opts
+ * `--retention-days` is added only when install was given one; otherwise the
+ * daily run reads `[defaults] retention_days` from config.toml.
+ * `ref` pins the fetched package to one commit (`github:...#<ref>`).
+ * @param {{ retentionDays?: number, delete?: boolean, ref?: string }} opts
  * @returns {string[]}
  */
-export function buildNpxRunArgs(opts) {
-  const args = ["-y", GITHUB_SPEC, "run", "--retention-days", String(opts.retentionDays)];
+export function buildNpxRunArgs(opts = {}) {
+  const ref = normalizeRef(opts.ref);
+  const spec = ref === undefined ? GITHUB_SPEC : `${GITHUB_SPEC}#${ref}`;
+  const args = ["-y", spec, "run"];
+  if (opts.retentionDays !== undefined && opts.retentionDays !== null) {
+    args.push("--retention-days", String(opts.retentionDays));
+  }
   if (opts.delete) args.push("--delete");
   return args;
+}
+
+/**
+ * The N of a `--retention-days N` pinned in a registered job (run.ps1,
+ * LaunchAgent plist or systemd unit text), or null when none is pinned.
+ * @param {string | null | undefined} jobText
+ * @returns {number | null}
+ */
+export function jobPinnedRetention(jobText) {
+  if (!jobText) return null;
+  const m = String(jobText).match(/--retention-days(?:[\s'",=]|<\/?string>)*(\d+)/);
+  return m ? Number.parseInt(m[1], 10) : null;
 }
 
 /**
@@ -114,8 +157,8 @@ export function windowsInstallDir() {
  * Uses the absolute npx path so PATH hijacking / missing PATH in Task Scheduler
  * sessions do not break the job.
  */
-export function buildWindowsRunPs1({ npxPath, retentionDays, delete: del }) {
-  const args = buildNpxRunArgs({ retentionDays, delete: del });
+export function buildWindowsRunPs1({ npxPath, retentionDays, delete: del, ref }) {
+  const args = buildNpxRunArgs({ retentionDays, delete: del, ref });
   // Single-quoted PowerShell literals: escape embedded ' as ''
   const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
   const argList = args.map(q).join(", ");
@@ -133,9 +176,9 @@ export function buildWindowsRunPs1({ npxPath, retentionDays, delete: del }) {
 /**
  * macOS LaunchAgent plist XML (UTF-8).
  */
-export function buildLaunchAgentPlist({ label, npxPath, retentionDays, delete: del, at, logPath }) {
+export function buildLaunchAgentPlist({ label, npxPath, retentionDays, delete: del, at, logPath, ref }) {
   const { hour, minute } = parseAt(at);
-  const args = [npxPath, ...buildNpxRunArgs({ retentionDays, delete: del })];
+  const args = [npxPath, ...buildNpxRunArgs({ retentionDays, delete: del, ref })];
   const argXml = args.map((a) => `    <string>${escapeXml(a)}</string>`).join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -169,11 +212,11 @@ ${argXml}
  * Linux systemd --user unit pair.
  * @returns {{ service: string, timer: string }}
  */
-export function buildSystemdUnits({ unitName, npxPath, retentionDays, delete: del, at }) {
+export function buildSystemdUnits({ unitName, npxPath, retentionDays, delete: del, at, ref }) {
   const { hour, minute } = parseAt(at);
   const hh = String(hour).padStart(2, "0");
   const mm = String(minute).padStart(2, "0");
-  const args = buildNpxRunArgs({ retentionDays, delete: del });
+  const args = buildNpxRunArgs({ retentionDays, delete: del, ref });
   // ExecStart: executable + args. Quote paths that may contain spaces.
   const execParts = [npxPath, ...args].map(systemdQuote).join(" ");
   const service = `[Unit]

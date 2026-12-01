@@ -27,11 +27,65 @@ versions.
   workbench sources, `history.jsonl`, session indexes) are never enumerated.
 - Unit tests for config, quarantine safety, CLI routing, scheduler builders,
   Claude settings merge (Node built-in `node:test`).
+- `install --ref <commit>` pins the scheduled job to one commit
+  (`github:...#<commit>`, 7-40 hex digits only). Without it the job keeps
+  running the `main` HEAD of each day. A pinned job gets no fixes until
+  `install` is re-run.
 
 ### Changed
 - Recommended runner documented as `npx -y` (bunx GitHub cache is sticky).
 - README archive wording matches implementation (no zip compression; empty
   parent dirs are left in place).
+
+### Fixed
+- Archive and `--delete` no longer follow a symlink / junction below a
+  provider's session directory. A provider directory that is itself a link
+  (for example moved to another drive) is still cleaned, and `quarantine
+  restore` now puts such entries back instead of refusing them. Restore
+  failures are reported by kind.
+- `run`, `install`, `uninstall` and `quarantine` reject unknown flags and
+  values on on/off flags with exit 2: `--delete=false` no longer turns
+  delete mode on, and a typo such as `--dryrun` no longer runs a real pass.
+- `install` no longer bakes `--retention-days 60` into the scheduled job when
+  the flag is not given, so `[defaults] retention_days` in `config.toml`
+  takes effect. Jobs registered by an older `install` keep the pinned value
+  until `install` is re-run; `doctor` shows a `Job` line for them.
+- Antigravity's SQLite files (`.db` / `.db-shm` / `.db-wal`) are now kept
+  together under `budget_bytes` / `--budget` and `--max-deletes`: the group
+  is judged by its newest file and moved whole or left for a later run,
+  instead of the `.db` being moved on its own.
+- `package.json` no longer has a `prepare` script, so fetching the package
+  with `npx -y github:...` (including every scheduled run) no longer installs
+  devDependencies and runs husky. Developers run `npm run hooks` once after
+  cloning to set up the pre-commit hook.
+- README: a commit pinned in the `npx` spec applies only to that command; the
+  scheduled job always runs the `main` HEAD and does not pass
+  `--max-deletes`. The pinned `install` example and the safety trade-off
+  text now say so.
+- Linux: `disable` now disables the systemd timer instead of only stopping
+  it, so the daily run no longer comes back after the next login or reboot,
+  and `status` / `doctor` show `enabled` only when the timer is set to come
+  back after login, not merely because it is running. If you ran `disable`
+  with an earlier version, run `disable` once more.
+- Windows: `run.ps1` is written as UTF-8 with a BOM, so Windows PowerShell
+  5.1 no longer garbles an `npx` path that contains non-ASCII characters (for
+  example a non-ASCII user name). Re-run `install` to rewrite an existing
+  `run.ps1`.
+- Windows: `uninstall` no longer reports success when `schtasks /Delete`
+  fails while the task is still registered (for example access denied),
+  including a task this session cannot see because it was registered from an
+  elevated prompt.
+- `quarantine restore` only accepts provider directory names that are real
+  providers and restore roots that are absolute paths. Other directories under
+  a quarantine date are counted as failed instead of being restored relative
+  to the current directory or stopping the rest of the restore.
+- Windows and Linux: `doctor` (Last exit) and `status` (Result) report a
+  scheduled job that failed before the cleanup ran (for example the `npx`
+  fetch failed) when the scheduler's last start is newer than
+  `last-run.json`, instead of repeating the earlier successful run. macOS is
+  unchanged: launchd does not report when the job last started.
+- `list` judges `! heavy` (and the JSON `heavy`) against each provider's own
+  `retention_days`, matching the `ret=` shown on the same row.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).

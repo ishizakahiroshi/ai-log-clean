@@ -33,40 +33,87 @@ export function parseByteSize(input) {
 }
 
 /**
- * Keep retention candidates, then add the oldest remaining candidates until
- * the virtual post-cleanup total is within budget.
+ * Group candidates that must move together. A candidate with a `groupKey`
+ * (e.g. an Antigravity SQLite `.db` / `-wal` / `-shm` triple) joins every
+ * other candidate of the same provider and groupKey; anything else is a
+ * unit of one. Units keep the order of their first member.
  *
- * @param {Array<{ provider: string, candidate: { path: string, size: number, lastWriteTime: Date } }>} allCandidates
+ * @template {{ path: string, groupKey?: string }} C
+ * @param {Array<{ provider: string, candidate: C }>} entries
+ * @returns {Array<Array<{ provider: string, candidate: C }>>}
+ */
+export function groupCandidateUnits(entries) {
+  /** @type {Map<string, Array<{ provider: string, candidate: C }>>} */
+  const units = new Map();
+  for (const entry of entries) {
+    const groupKey = entry.candidate.groupKey;
+    const unitKey =
+      typeof groupKey === "string" && groupKey !== ""
+        ? `${entry.provider}\u0000group\u0000${groupKey}`
+        : `${entry.provider}\u0000path\u0000${entry.candidate.path}`;
+    let unit = units.get(unitKey);
+    if (!unit) {
+      unit = [];
+      units.set(unitKey, unit);
+    }
+    unit.push(entry);
+  }
+  return [...units.values()];
+}
+
+/**
+ * Keep retention candidates, then add the oldest remaining candidates until
+ * the virtual post-cleanup total is within budget. Candidates that share a
+ * `groupKey` are selected together: a retention-selected member pulls in the
+ * rest of its group, and budget additions take a group whole (ordered by
+ * its newest member) or not at all.
+ *
+ * @param {Array<{ provider: string, candidate: { path: string, size: number, lastWriteTime: Date, groupKey?: string } }>} allCandidates
  * @param {Set<string>} retentionKeys
  * @param {number | null | undefined} budgetBytes
  */
 export function selectBudgetCandidates(allCandidates, retentionKeys, budgetBytes) {
+  const units = groupCandidateUnits(allCandidates);
+  const keysOf = (unit) => unit.map((entry) => budgetCandidateKey(entry.provider, entry.candidate));
+
+  const selectedKeys = new Set(retentionKeys);
+  for (const unit of units) {
+    const keys = keysOf(unit);
+    if (keys.some((key) => retentionKeys.has(key))) {
+      for (const key of keys) selectedKeys.add(key);
+    }
+  }
+
   if (budgetBytes == null) {
-    return { selectedKeys: new Set(retentionKeys), addedKeys: new Set(), totalBytes: null, afterBytes: null };
+    return { selectedKeys, addedKeys: new Set(), totalBytes: null, afterBytes: null };
   }
 
   const totalBytes = allCandidates.reduce((total, entry) => total + entry.candidate.size, 0);
-  const selectedKeys = new Set(retentionKeys);
   let afterBytes = totalBytes;
   for (const entry of allCandidates) {
     if (selectedKeys.has(budgetCandidateKey(entry.provider, entry.candidate))) afterBytes -= entry.candidate.size;
   }
 
+  const unitTime = (unit) =>
+    Math.max(...unit.map((entry) => entry.candidate.lastWriteTime.getTime()));
   const addedKeys = new Set();
-  const remaining = allCandidates
-    .filter((entry) => !selectedKeys.has(budgetCandidateKey(entry.provider, entry.candidate)))
+  const remaining = units
+    .filter((unit) => !keysOf(unit).some((key) => selectedKeys.has(key)))
+    .map((unit) => ({ unit, time: unitTime(unit), sortKey: keysOf(unit)[0] }))
     .sort((a, b) => {
-      const byAge = a.candidate.lastWriteTime.getTime() - b.candidate.lastWriteTime.getTime();
+      const byAge = a.time - b.time;
       if (byAge !== 0) return byAge;
-      return budgetCandidateKey(a.provider, a.candidate).localeCompare(budgetCandidateKey(b.provider, b.candidate));
+      return a.sortKey.localeCompare(b.sortKey);
     });
 
-  for (const entry of remaining) {
+  for (const { unit } of remaining) {
     if (afterBytes <= budgetBytes) break;
-    const key = budgetCandidateKey(entry.provider, entry.candidate);
-    selectedKeys.add(key);
-    addedKeys.add(key);
-    afterBytes -= entry.candidate.size;
+    for (const entry of unit) {
+      const key = budgetCandidateKey(entry.provider, entry.candidate);
+      selectedKeys.add(key);
+      addedKeys.add(key);
+      afterBytes -= entry.candidate.size;
+    }
   }
 
   return { selectedKeys, addedKeys, totalBytes, afterBytes };

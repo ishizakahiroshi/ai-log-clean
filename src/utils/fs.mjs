@@ -9,9 +9,94 @@
  *     session-state). The whole directory archives or deletes as a unit.
  */
 
-import { readdir, stat, mkdir, rename, rm, cp } from "node:fs/promises";
+import { readdir, stat, lstat, realpath, mkdir, rename, rm, cp } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { join, relative, dirname, isAbsolute, extname } from "node:path";
+import { join, relative, dirname, isAbsolute, extname, resolve, sep } from "node:path";
+
+/**
+ * Raised when a path would leave its provider root. `reason` is a short,
+ * path-free label ("linked-path" / "escape") safe to print in scheduler logs.
+ */
+export class PathBoundaryError extends Error {
+  /** @param {string} message @param {"linked-path" | "escape"} reason */
+  constructor(message, reason) {
+    super(message);
+    this.name = "PathBoundaryError";
+    this.reason = reason;
+  }
+}
+
+/** True when `target` is lexically inside `base` (or equal, if allowed). */
+function isInsideOrEqual(base, target, allowEqual) {
+  const rel = relative(base, target);
+  if (rel === "") return allowEqual;
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+/**
+ * Refuse a symbolic link / junction on any component strictly below `root`
+ * on the way to `path` (`path` itself included). `root` and its ancestors
+ * may be links: users relocate whole provider directories that way, and
+ * archive and restore must agree on that. Missing components are fine
+ * (restore creates them afterwards and re-checks before writing).
+ *
+ * @param {string} path
+ * @param {string} root
+ */
+export async function assertNoLinksBelowRoot(path, root) {
+  const base = resolve(root);
+  let current = resolve(path);
+  if (!isInsideOrEqual(base, current, false)) {
+    throw new PathBoundaryError("path is not inside its provider root", "escape");
+  }
+  while (relative(base, current) !== "") {
+    let info = null;
+    try {
+      info = await lstat(current);
+    } catch (err) {
+      if (!["ENOENT", "ENOTDIR"].includes(err?.code)) throw err;
+    }
+    if (info?.isSymbolicLink()) {
+      throw new PathBoundaryError(
+        "path contains a symbolic link or junction below its provider root",
+        "linked-path",
+      );
+    }
+    const parent = dirname(current);
+    if (parent === current) {
+      throw new PathBoundaryError("path is not inside its provider root", "escape");
+    }
+    current = parent;
+  }
+}
+
+/**
+ * Resolve both paths and require `path` to stay inside `root` after every
+ * link is followed. Both paths must exist.
+ *
+ * @param {string} path
+ * @param {string} root
+ * @param {{ allowEqual?: boolean }} [opts]
+ */
+export async function assertRealpathInside(path, root, opts = {}) {
+  const [realBase, realTarget] = await Promise.all([realpath(root), realpath(path)]);
+  if (!isInsideOrEqual(realBase, realTarget, Boolean(opts.allowEqual))) {
+    throw new PathBoundaryError("path resolves outside its provider root", "escape");
+  }
+}
+
+/**
+ * Guard shared by archive and delete: no link below the provider root, and
+ * the resolved source still lives inside the resolved root. A link swapped
+ * in between this check and the following rename/rm is not covered.
+ *
+ * @param {string} source
+ * @param {string} sourceRoot
+ */
+export async function assertWithinProviderRoot(source, sourceRoot) {
+  await assertNoLinksBelowRoot(source, sourceRoot);
+  await assertRealpathInside(source, sourceRoot);
+}
 
 /**
  * Walk a directory recursively and yield absolute file paths.
@@ -104,9 +189,13 @@ export async function safeStat(path) {
  *   archivePath = ~/.ai-log-clean/quarantine/2026-06-25/codex/2026/06/01/rollout-foo.jsonl
  *
  * Hardening:
- *   - Refuses to write outside the quarantine subtree: if the relative path
- *     escapes sourceRoot (starts with `..`) or is absolute, throws so a
- *     provider bug or hostile symlink can't redirect us elsewhere.
+ *   - Refuses a source that is not lexically inside sourceRoot (relative
+ *     path starts with `..` or is absolute), so a provider bug cannot build
+ *     a quarantine target outside the batch directory.
+ *   - Refuses a source reached through a symlink / junction below
+ *     sourceRoot, and one whose real path resolves outside the real
+ *     sourceRoot (assertWithinProviderRoot). sourceRoot itself may be a
+ *     link. A link swapped in after this check (TOCTOU) is not covered.
  *   - Falls back to copy+remove on EXDEV (cross-filesystem rename), which
  *     fires when ~/.ai-log-clean lives on a different volume than the
  *     provider's session directory (e.g. profile on D: with quarantine on C:).
@@ -125,6 +214,7 @@ export async function moveToQuarantine({ source, sourceRoot, provider, quarantin
       `refusing to quarantine: source is not inside sourceRoot (rel=${JSON.stringify(rel)})`,
     );
   }
+  await assertWithinProviderRoot(source, sourceRoot);
   const baseTarget = join(quarantineRoot, today, provider, rel);
   const target = await pickFreeName(baseTarget);
   await mkdir(dirname(target), { recursive: true, mode: 0o700 });
@@ -160,6 +250,17 @@ async function pickFreeName(basePath) {
  */
 export async function removePath(path) {
   await rm(path, { recursive: true, force: true });
+}
+
+/**
+ * --delete mode removal of a scan candidate: same provider-root guard as
+ * moveToQuarantine, then remove in place.
+ *
+ * @param {{ source: string, sourceRoot: string }} opts
+ */
+export async function removeWithinRoot({ source, sourceRoot }) {
+  await assertWithinProviderRoot(source, sourceRoot);
+  await removePath(source);
 }
 
 /**
