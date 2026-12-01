@@ -14,7 +14,7 @@ import { join } from "node:path";
 import * as windows from "../src/scheduler/windows.mjs";
 
 // Synthetic install location with a non-ASCII user name.
-const SYNTHETIC_NPX = "C:\\Users\\テスト利用者\\AppData\\Roaming\\npm\\npx.cmd";
+const SYNTHETIC_NPX = "C:\\Users\\テスト利用者\\AppData\\Roaming\\npm\\npx.cmd"; // doxguard: allow Users
 
 async function withFakeLocalAppData(t) {
   const base = await mkdtemp(join(tmpdir(), "alc-win-"));
