@@ -18,6 +18,7 @@ import { loadConfig, effectiveRetentionDays } from "../config.mjs";
 import { currentScheduler } from "../scheduler/index.mjs";
 import { normalizeRef } from "../scheduler/common.mjs";
 import { maybeBumpCleanupPeriodDays } from "../providers/claude-code-settings.mjs";
+import { parseCliInteger } from "../utils/cli-integer.mjs";
 
 /**
  * Strict parse of `install` options. Throws on an unknown flag and on a value
@@ -153,9 +154,9 @@ export async function run(argv) {
 export function planInstallRetention({ flag, cfg }) {
   if (flag !== undefined) {
     const s = String(flag).trim();
-    const n = /^\d+$/.test(s) ? Number.parseInt(s, 10) : Number.NaN;
-    if (!Number.isFinite(n) || n < 1) {
-      throw new Error("--retention-days must be a positive integer");
+    const n = parseCliInteger(s, { min: 1 });
+    if (n === null) {
+      throw new Error(`--retention-days must be a positive integer (got ${JSON.stringify(s)})`);
     }
     return { jobRetentionDays: n, claudeRetentionDays: n };
   }

@@ -86,6 +86,11 @@ versions.
   unchanged: launchd does not report when the job last started.
 - `list` judges `! heavy` (and the JSON `heavy`) against each provider's own
   `retention_days`, matching the `ret=` shown on the same row.
+- `run --retention-days` / `--max-deletes` and `install --retention-days`
+  accept whole numbers only. A value such as `7.5`, `7days` or `1e3` used to
+  be cut down to its leading digits (7, 7, 1) and the pass ran with that
+  number; it now stops with exit 2 and names the value before any log is
+  touched. Values too large to hold exactly are rejected the same way.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).
