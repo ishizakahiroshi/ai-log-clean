@@ -39,6 +39,7 @@ import { printDivider, isPrettyStdout } from "../utils/output.mjs";
 import { writeLastRun } from "../utils/last-run.mjs";
 import { appendHistory } from "../utils/last-run.mjs";
 import { QUARANTINE_RETENTION_DAYS, pruneQuarantine } from "../utils/quarantine.mjs";
+import { parseCliInteger } from "../utils/cli-integer.mjs";
 import {
   budgetCandidateKey,
   groupCandidateUnits,
@@ -188,9 +189,11 @@ export async function run(argv) {
 
   const cfg = await loadConfig();
   if (values["retention-days"] !== undefined) {
-    const n = Number.parseInt(String(values["retention-days"]), 10);
-    if (!Number.isFinite(n) || n < 1) {
-      process.stderr.write(`--retention-days must be a positive integer\n`);
+    const n = parseCliInteger(values["retention-days"], { min: 1 });
+    if (n === null) {
+      process.stderr.write(
+        `--retention-days must be a positive integer (got ${JSON.stringify(String(values["retention-days"]))})\n`,
+      );
       return 2;
     }
     cfg.defaults.retentionDays = n;
@@ -208,9 +211,11 @@ export async function run(argv) {
   }
   let maxDeletes = Infinity;
   if (values["max-deletes"] !== undefined) {
-    const n = Number.parseInt(String(values["max-deletes"]), 10);
-    if (!Number.isFinite(n) || n < 0) {
-      process.stderr.write(`--max-deletes must be a non-negative integer\n`);
+    const n = parseCliInteger(values["max-deletes"], { min: 0 });
+    if (n === null) {
+      process.stderr.write(
+        `--max-deletes must be a non-negative integer (got ${JSON.stringify(String(values["max-deletes"]))})\n`,
+      );
       return 2;
     }
     maxDeletes = n;
