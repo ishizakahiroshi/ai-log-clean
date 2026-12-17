@@ -33,6 +33,10 @@ versions.
   `install` is re-run.
 
 ### Changed
+- Node.js 22 or later is now required (`engines.node` is `>=22`; Node.js 20
+  reached end of life in April 2026). CI runs the unit tests on Node.js 22 and
+  24 on Linux, macOS and Windows, `doctor` flags Node.js older than 22, and the
+  README states the requirement.
 - Recommended runner documented as `npx -y` (bunx GitHub cache is sticky).
 - README archive wording matches implementation (no zip compression; empty
   parent dirs are left in place).

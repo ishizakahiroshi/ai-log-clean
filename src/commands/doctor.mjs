@@ -10,17 +10,17 @@ import { providerPolicy } from "../utils/provider-policy.mjs";
 const LABEL_WIDTH = 10;
 const INSTALL_HINT = `run: npx -y ${GITHUB_SPEC} install`;
 const ENABLE_HINT = `run: npx -y ${GITHUB_SPEC} enable`;
-const NODE_HINT = "install Node.js 20+ (includes npx), then re-check";
+const NODE_HINT = "install Node.js 22+ (includes npx), then re-check";
 
 /**
- * Node major >= 20.
+ * Node major >= 22 (the package.json engines floor).
  * @param {string} [version] process.version-style (e.g. "v22.11.0")
  * @returns {{ id: string, label: string, status: 'ok'|'!!'|'--', detail: string, fix?: string }}
  */
 export function checkNodeVersion(version = process.version) {
   const m = String(version).match(/v?(\d+)/);
   const major = m ? Number(m[1]) : 0;
-  if (major >= 20) {
+  if (major >= 22) {
     return {
       id: "node",
       label: "Node",
@@ -32,7 +32,7 @@ export function checkNodeVersion(version = process.version) {
     id: "node",
     label: "Node",
     status: "!!",
-    detail: major > 0 ? `v${major}.x (need >= 20)` : "unknown (need >= 20)",
+    detail: major > 0 ? `v${major}.x (need >= 22)` : "unknown (need >= 22)",
     fix: NODE_HINT,
   };
 }
