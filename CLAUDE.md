@@ -26,7 +26,7 @@ ai-log-clean は、各 AI コーディング CLI（Claude Code / Codex CLI / Git
 | レイヤ | 採用 |
 |---|---|
 | 言語 | 素の JavaScript（ESM `.mjs`・ビルド不要） |
-| ランタイム | Node.js 20+（`bunx` / `bun x` / `npx` のいずれでも動く） |
+| ランタイム | Node.js 22+（`bunx` / `bun x` / `npx` のいずれでも動く） |
 | パッケージマネージャ | bun（contributors 向け）／ユーザーは何も install しない |
 | CLI 引数 | `node:util` の `parseArgs`（依存ゼロ） |
 | config | `~/.ai-log-clean/config.toml`（TOML パーサで読む） |

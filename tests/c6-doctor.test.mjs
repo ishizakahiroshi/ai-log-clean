@@ -17,18 +17,19 @@ import {
   summarizeChecks,
 } from "../src/commands/doctor.mjs";
 
-test("checkNodeVersion: >= 20 is ok", () => {
-  assert.equal(checkNodeVersion("v20.0.0").status, "ok");
+test("checkNodeVersion: >= 22 is ok", () => {
+  assert.equal(checkNodeVersion("v22.0.0").status, "ok");
   assert.equal(checkNodeVersion("v22.11.0").status, "ok");
   assert.match(checkNodeVersion("v22.11.0").detail, /^v22\.x$/);
-  assert.equal(checkNodeVersion("20.5.1").status, "ok");
+  assert.equal(checkNodeVersion("24.5.1").status, "ok");
 });
 
-test("checkNodeVersion: < 20 is !! with fix", () => {
-  const r = checkNodeVersion("v18.20.0");
+test("checkNodeVersion: < 22 is !! with fix", () => {
+  const r = checkNodeVersion("v20.19.0");
   assert.equal(r.status, "!!");
-  assert.match(r.detail, /v18/);
+  assert.match(r.detail, /v20\.x \(need >= 22\)/);
   assert.ok(r.fix);
+  assert.equal(checkNodeVersion("v18.20.0").status, "!!");
 });
 
 test("checkNpx: path ok, missing !!", () => {

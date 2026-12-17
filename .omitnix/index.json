@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "b02ff4a739c86c3899f96997bfb6c815e48e5c56",
-    "dirty": false,
+    "commit": "e828c45223ab228917b0163879c27d387c91a1a1",
+    "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
     "adapters": [
@@ -138,14 +138,22 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 94,
+    "discovered": 95,
     "analyzed": 67,
     "unresolved": 0,
     "unknown": 0,
-    "unclaimed": 27,
+    "unclaimed": 28,
     "skipped_by_config": 0
   },
   "files": [
+    {
+      "path": ".github/dependabot.yml",
+      "adapter": null,
+      "status": "unclaimed",
+      "fields": {},
+      "unresolved": [],
+      "reason": "no adapter claims '.yml'"
+    },
     {
       "path": ".github/workflows/ci.yml",
       "adapter": null,

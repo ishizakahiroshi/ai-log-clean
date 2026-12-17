@@ -12,6 +12,8 @@ English: [README.md](./README.md)
 
 このパッケージはインストール不要。GitHub から直接実行できます。
 
+動作環境: Node.js 22 以上（同梱の `npx` を使います。スケジュール実行も `npx` 経由です）。
+
 ```sh
 # 試す（何も壊さない）
 npx -y github:ishizakahiroshi/ai-log-clean --dry-run

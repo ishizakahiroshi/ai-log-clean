@@ -41,7 +41,7 @@
     "cross-platform"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "files": [
     "src/**/*",

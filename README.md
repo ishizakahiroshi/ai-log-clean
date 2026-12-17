@@ -12,6 +12,8 @@ Japanese: [README.ja.md](./README.ja.md)
 
 You don't install this package. Run it straight from GitHub.
 
+Requires Node.js 22 or later, which includes `npx` (the scheduled job also runs through `npx`).
+
 ```sh
 # Try it (does not modify anything)
 npx -y github:ishizakahiroshi/ai-log-clean --dry-run
