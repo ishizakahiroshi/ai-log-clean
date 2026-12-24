@@ -13,8 +13,9 @@
  * must not invoke the router or call `process.exit`.
  */
 
+import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 const SUBCOMMANDS = {
   install: (rest) => import("./commands/install.mjs").then((m) => m.run(rest)),
@@ -140,11 +141,19 @@ async function main(argv) {
       process.stdout.write(USAGE);
       return 0;
     }
-    return SUBCOMMANDS.run(argv);
+    if (!argv[0].startsWith("-")) {
+      process.stderr.write(
+        `unknown subcommand: ${JSON.stringify(argv[0])}\nSee 'ai-log-clean --help' for usage.\n`,
+      );
+      return 2;
+    }
+    return runSubcommand("run", argv);
   }
 
-  const sub = argv[subIdx];
-  const rest = [...argv.slice(0, subIdx), ...argv.slice(subIdx + 1)];
+  return runSubcommand(argv[subIdx], [...argv.slice(0, subIdx), ...argv.slice(subIdx + 1)]);
+}
+
+async function runSubcommand(sub, rest) {
   const handler = SUBCOMMANDS[sub];
   try {
     return await handler(rest);
@@ -156,11 +165,17 @@ async function main(argv) {
   }
 }
 
+/**
+ * True when this file is the process entry point. Real paths are compared:
+ * on macOS / Linux `npx` and `bunx` start `node_modules/.bin/ai-log-clean`, a
+ * symlink to this file, and Node keeps the link path in argv[1] while
+ * import.meta.url is already resolved.
+ */
 function isDirectRun() {
   const entry = process.argv[1];
   if (!entry) return false;
   try {
-    return import.meta.url === pathToFileURL(resolve(entry)).href;
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(entry));
   } catch {
     return false;
   }

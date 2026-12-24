@@ -95,6 +95,13 @@ versions.
   be cut down to its leading digits (7, 7, 1) and the pass ran with that
   number; it now stops with exit 2 and names the value before any log is
   touched. Values too large to hold exactly are rejected the same way.
+- macOS and Linux: commands started through `npx` / `bunx` run again. Those
+  runners start the CLI through a symlink in `node_modules/.bin`, which the
+  entry-point check did not recognize, so every command (including the
+  scheduled job) printed nothing, cleaned nothing and exited 0.
+- `ai-log-clean --dry-run` (no subcommand) reports an invalid `config.toml` as
+  one line like `run` does, instead of a stack trace, and an unknown
+  subcommand is named in the error.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).

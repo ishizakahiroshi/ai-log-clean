@@ -10,7 +10,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,17 +25,17 @@ const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "cli.mjs"
 const home = mkdtempSync(join(tmpdir(), "alc-strict-args-"));
 test.after(() => rmSync(home, { recursive: true, force: true }));
 
-function cli(args) {
-  const r = spawnSync(process.execPath, [CLI, ...args], {
+function cli(args, { entry = CLI, home: cliHome = home } = {}) {
+  const r = spawnSync(process.execPath, [entry, ...args], {
     encoding: "utf8",
     timeout: 60_000,
     env: {
       ...process.env,
-      HOME: home,
-      USERPROFILE: home,
-      APPDATA: join(home, "AppData", "Roaming"),
-      LOCALAPPDATA: join(home, "AppData", "Local"),
-      XDG_DATA_HOME: join(home, ".local", "share"),
+      HOME: cliHome,
+      USERPROFILE: cliHome,
+      APPDATA: join(cliHome, "AppData", "Roaming"),
+      LOCALAPPDATA: join(cliHome, "AppData", "Local"),
+      XDG_DATA_HOME: join(cliHome, ".local", "share"),
       NO_COLOR: "1",
     },
   });
@@ -90,3 +90,58 @@ for (const args of [
     assert.equal(r.code, 2, `stdout was:\n${r.out}`);
   });
 }
+
+// `npx` and `bunx` start `node_modules/.bin/ai-log-clean`, which is a symlink
+// to src/cli.mjs on macOS and Linux, so `process.argv[1]` is not the real path
+// of the module there.
+test("the CLI runs when started through a linked directory", () => {
+  const linked = join(home, "linked-src");
+  symlinkSync(dirname(CLI), linked, process.platform === "win32" ? "junction" : "dir");
+  const r = cli(["--help"], { entry: join(linked, "cli.mjs") });
+  assert.equal(r.code, 0);
+  assert.match(r.out, /Usage:/);
+});
+
+test("the CLI runs when started through a symlinked bin file (npx on macOS / Linux)", (t) => {
+  const bin = join(home, "ai-log-clean");
+  try {
+    symlinkSync(CLI, bin, "file");
+  } catch (err) {
+    if (process.platform === "win32" && err.code === "EPERM") {
+      t.skip("creating a file symlink needs a privilege on this Windows");
+      return;
+    }
+    throw err;
+  }
+  const help = cli(["--help"], { entry: bin });
+  assert.equal(help.code, 0);
+  assert.match(help.out, /Usage:/);
+  const dry = cli(["--dry-run"], { entry: bin });
+  assert.equal(dry.code, 0);
+  assert.match(dry.out, /No files touched/);
+});
+
+test("importing cli.mjs does not run the CLI", () => {
+  const importer = join(home, "importer.mjs");
+  writeFileSync(importer, `await import(${JSON.stringify(new URL("../src/cli.mjs", import.meta.url).href)});\n`);
+  const r = cli(["--help"], { entry: importer });
+  assert.equal(r.code, 0);
+  assert.equal(r.out, "");
+});
+
+test("the run shorthand reports a bad config.toml as one line, not a stack trace", () => {
+  const badHome = join(home, "bad-config-home");
+  mkdirSync(join(badHome, ".ai-log-clean"), { recursive: true });
+  writeFileSync(join(badHome, ".ai-log-clean", "config.toml"), "[defaults]\nretention_days = abc\n");
+  const r = cli(["--dry-run"], { home: badHome });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /^ai-log-clean run failed: invalid config\.toml .*line 2/);
+  assert.doesNotMatch(r.err, /\n\s+at /);
+});
+
+test("an unknown subcommand is named", () => {
+  const r = cli(["quarantin", "list"]);
+  assert.equal(r.code, 2);
+  assert.match(r.err, /unknown subcommand: "quarantin"/);
+  assert.equal(r.out, "");
+});
