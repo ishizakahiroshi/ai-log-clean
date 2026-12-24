@@ -247,6 +247,13 @@ test("parseConfigToml: CONFIG_TEMPLATE round-trips into a valid shape", () => {
   assert.deepEqual(cfg.providers.grok.excludeFiles, ["logs/unified.jsonl"]);
 });
 
+test("parseConfigToml: the template and every documented key are recognized", () => {
+  const ignored = [];
+  const text = `${CONFIG_TEMPLATE}\n[providers.codex]\nretention_days = 90\n[defaults]\nbudget_bytes = "2GB"\n`;
+  parseConfigToml(text, { onIgnored: (what) => ignored.push(what) });
+  assert.deepEqual(ignored, []);
+});
+
 test("parseConfigToml: rejects bad types", () => {
   assert.throws(() => parseConfigToml("[defaults]\nretention_days = true\n"), /integer/);
   assert.throws(() => parseConfigToml("[defaults]\ndelete = yes\n"), /true\/false/);

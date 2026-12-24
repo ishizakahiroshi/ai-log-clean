@@ -175,9 +175,17 @@ export function checkLastExit({
 }
 
 /**
- * @param {{ ok: boolean, error?: Error|string|null }} opts
+ * @param {{ ok: boolean, error?: Error|string|null, ignored?: string[] }} opts
  */
-export function checkConfig({ ok, error = null } = { ok: true }) {
+export function checkConfig({ ok, error = null, ignored = [] } = { ok: true }) {
+  if (ok && ignored.length > 0) {
+    return {
+      id: "config",
+      label: "Config",
+      status: "--",
+      detail: `ignored ${ignored.join("; ")}; check the spelling`,
+    };
+  }
   if (ok) {
     return { id: "config", label: "Config", status: "ok", detail: "" };
   }
@@ -304,13 +312,14 @@ export async function run(argv) {
   let configOk = true;
   let configErr = null;
   let cfg = null;
+  const ignored = [];
   try {
-    cfg = await loadConfig();
+    cfg = await loadConfig({ onIgnored: (what) => ignored.push(what) });
   } catch (err) {
     configOk = false;
     configErr = err;
   }
-  results.push(checkConfig({ ok: configOk, error: configErr }));
+  results.push(checkConfig({ ok: configOk, error: configErr, ignored }));
 
   let jobText = null;
   try {

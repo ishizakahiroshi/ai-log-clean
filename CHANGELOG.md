@@ -143,6 +143,9 @@ versions.
   by the next run.
 - `run --dry-run --max-deletes N` reports `capped` when all providers together
   exceed N, like the real run; it used to compare each provider on its own.
+- `run` and `doctor` name the sections and keys in `config.toml` that have no
+  effect. A misspelled `[providers.cursor-agent]`, for example, left that
+  provider enabled without a hint.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).

@@ -202,6 +202,22 @@ test("run --dry-run --max-deletes: the cap spans all providers", () => {
   assert.deepEqual(capped("4"), { files: 4, bytes: 36, capped: false });
 });
 
+test("run names a misspelled provider section, which leaves the provider enabled", () => {
+  const h = homeWithOldLogs("typo-home", 1);
+  mkdirSync(join(h, ".ai-log-clean"));
+  writeFileSync(
+    join(h, ".ai-log-clean", "config.toml"),
+    "retention_days = 365\n[providers.co-pilot]\nenabled = false\n[providers.codex]\nretention = 365\n",
+  );
+  const r = cli(["--dry-run"], { home: h });
+  assert.equal(r.code, 0);
+  assert.match(r.err, /config\.toml: ignored line 1: retention_days \(not under a \[section\]\)/);
+  assert.match(r.err, /config\.toml: ignored line 2: \[providers\.co-pilot\]/);
+  assert.match(r.err, /config\.toml: ignored line 5: retention in \[providers\.codex\]/);
+  const doctor = cli(["doctor"], { home: h });
+  assert.match(doctor.out, /Config\s+--\s+ignored line 1: .*line 2: \[providers\.co-pilot\]/);
+});
+
 test("quarantine restore: names an unknown date, and warns that old logs are archived again", () => {
   const h = homeWithOldLogs("restore-home", 1);
   const none = cli(["quarantine", "restore", "2026-07-10"], { home: h });

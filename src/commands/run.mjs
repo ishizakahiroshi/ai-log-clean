@@ -187,7 +187,9 @@ export async function run(argv) {
     return 2;
   }
 
-  const cfg = await loadConfig();
+  const cfg = await loadConfig({
+    onIgnored: (what) => process.stderr.write(`config.toml: ignored ${what}\n`),
+  });
   if (values["retention-days"] !== undefined) {
     const n = parseCliInteger(values["retention-days"], { min: 1 });
     if (n === null) {
