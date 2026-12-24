@@ -102,6 +102,12 @@ versions.
 - `ai-log-clean --dry-run` (no subcommand) reports an invalid `config.toml` as
   one line like `run` does, instead of a stack trace, and an unknown
   subcommand is named in the error.
+- The scheduled job finds `node` when it is not on the system-wide `PATH`
+  (Homebrew, nvm, fnm, Volta and similar): `install` now writes the `node` and
+  `npx` directories into the job. launchd and systemd do not read the shell
+  profile, so such a job used to stop with `node` not found every day. With
+  Homebrew the job also keeps working after `brew upgrade` removes the old
+  Node.js version directory. Re-run `install` to update an existing job.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).
