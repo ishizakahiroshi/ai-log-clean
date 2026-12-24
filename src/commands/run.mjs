@@ -264,6 +264,7 @@ export async function run(argv) {
   /** @type {Record<string, { files: number, bytes: number, action: string }>} */
   const byProvider = {};
   let capped = false;
+  let planned = 0;
 
   const scannedProviders = [];
   const budgetEnabled = cfg.defaults.budgetBytes !== null;
@@ -388,9 +389,11 @@ export async function run(argv) {
             }
           }
         }
-      } else if (Number.isFinite(maxDeletes) && candidates.length > maxDeletes) {
-        // dry-run still reports full candidate set; flag cap intent for mode line
-        capped = true;
+      } else {
+        // dry-run still reports full candidate set; flag cap intent for mode
+        // line. The cap spans the whole pass, not each provider.
+        planned += candidates.length;
+        if (planned > maxDeletes) capped = true;
       }
 
       const action = deleteMode ? "delete" : "archive";

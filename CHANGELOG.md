@@ -141,6 +141,8 @@ versions.
 - `quarantine restore` says when there is no batch for the given date, and
   after a restore that the logs keep their old dates and may be archived again
   by the next run.
+- `run --dry-run --max-deletes N` reports `capped` when all providers together
+  exceed N, like the real run; it used to compare each provider on its own.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).

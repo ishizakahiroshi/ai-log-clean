@@ -195,6 +195,13 @@ function homeWithOldLogs(name, count) {
   return h;
 }
 
+test("run --dry-run --max-deletes: the cap spans all providers", () => {
+  const h = homeWithOldLogs("cap-home", 2);
+  const capped = (n) => JSON.parse(cli(["--dry-run", "--json", "--max-deletes", n], { home: h }).out).totals;
+  assert.deepEqual(capped("3"), { files: 4, bytes: 36, capped: true });
+  assert.deepEqual(capped("4"), { files: 4, bytes: 36, capped: false });
+});
+
 test("quarantine restore: names an unknown date, and warns that old logs are archived again", () => {
   const h = homeWithOldLogs("restore-home", 1);
   const none = cli(["quarantine", "restore", "2026-07-10"], { home: h });
