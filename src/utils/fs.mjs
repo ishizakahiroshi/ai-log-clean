@@ -199,6 +199,8 @@ export async function safeStat(path) {
  *   - Falls back to copy+remove on EXDEV (cross-filesystem rename), which
  *     fires when ~/.ai-log-clean lives on a different volume than the
  *     provider's session directory (e.g. profile on D: with quarantine on C:).
+ *     If the copy, or removing a source file afterwards, fails, the copy is
+ *     dropped again and the source stays where it was.
  *   - Avoids clobbering an existing quarantine target by appending `.2`,
  *     `.3`, ... — `fs.rename` cannot atomically replace an existing directory
  *     on either POSIX or Windows, and we'd rather keep the older copy than
@@ -224,8 +226,32 @@ export async function moveToQuarantine({ source, sourceRoot, provider, quarantin
     if (err && err.code === "EXDEV") {
       // Cross-device: fall back to a recursive copy + remove. fs.cp handles
       // both files and directories.
-      await cp(source, target, { recursive: true, force: false, errorOnExist: true });
-      await rm(source, { recursive: true, force: true });
+      try {
+        await cp(source, target, {
+          recursive: true,
+          force: false,
+          errorOnExist: true,
+          preserveTimestamps: true,
+        });
+      } catch (copyErr) {
+        // The source is still complete. A partial copy left here would take
+        // the entry's name, and a later restore would put it back instead of
+        // the full one. (EEXIST: another run took the name; not our copy.)
+        if (copyErr?.code !== "ERR_FS_CP_EEXIST") {
+          await rm(target, { recursive: true, force: true }).catch(() => {});
+        }
+        throw copyErr;
+      }
+      try {
+        await rm(source, { recursive: true, force: true });
+      } catch (rmErr) {
+        // A file that cannot be removed (still open, for example) is intact,
+        // so drop the copy: otherwise every daily run adds another one. A
+        // directory may already be half removed; there the copy must stay.
+        const left = await lstat(source).catch(() => null);
+        if (left?.isFile()) await rm(target, { force: true }).catch(() => {});
+        throw rmErr;
+      }
     } else {
       throw err;
     }

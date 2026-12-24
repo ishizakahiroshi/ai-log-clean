@@ -127,6 +127,10 @@ versions.
 - `status` (Result) and `doctor` (Last exit) also say that the scheduled job
   failed before the cleanup when no run has ever finished, for example when
   the job has been failing since `install`.
+- Archiving to a quarantine on another drive: when the copy fails (disk full,
+  for example) the partial copy is removed, so it can no longer be restored in
+  place of the full log, and a log file that is still open no longer leaves
+  another copy in quarantine every day. Modification times are kept.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).

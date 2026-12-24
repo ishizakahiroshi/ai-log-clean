@@ -224,7 +224,12 @@ async function moveBackPrepared(source, dest, sourceRoot, force) {
       const stagingDir = await mkdtemp(join(dirname(dest), ".alc-restore-"));
       const staged = join(stagingDir, "payload");
       try {
-        await cp(source, staged, { recursive: true, force: false, errorOnExist: true });
+        await cp(source, staged, {
+          recursive: true,
+          force: false,
+          errorOnExist: true,
+          preserveTimestamps: true,
+        });
         await assertNoLinksBelowRoot(dest, sourceRoot);
         await installRestoredPath(staged, dest, force);
         await rm(source, { recursive: true, force: true });

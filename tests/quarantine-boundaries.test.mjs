@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve, relative, isAbsolute, basename } from "node:path";
 import { restoreFromQuarantine, formatRestoreReport } from "../src/commands/quarantine.mjs";
+import { moveToQuarantine } from "../src/utils/fs.mjs";
 
 const date = "2026-07-10";
 const hash = (text) => createHash("sha256").update(text).digest("hex");
@@ -275,3 +276,63 @@ test(`failed forced ${failure} preserves a colliding parent file`, async (t) => 
   assert.equal(hash(await fs.readFile(f.sentinel)), f.sentinelHash);
 });
 }
+
+/** A provider session and an archive step whose rename always crosses devices. */
+async function archiveFixture(t, { cp, rm } = {}) {
+  const f = await fixture(t);
+  const source = join(f.providerRoot, "a", "live.jsonl");
+  await fs.mkdir(dirname(source), { recursive: true });
+  await fs.writeFile(source, "synthetic session log");
+  t.mock.method(fs, "rename", async () => {
+    throw Object.assign(new Error("synthetic cross-device move"), { code: "EXDEV" });
+  });
+  if (cp) t.mock.method(fs, "cp", cp);
+  const realRm = fs.rm;
+  if (rm) t.mock.method(fs, "rm", (path, opts) => rm(path, opts, { source, realRm }));
+  syncBuiltinESMExports();
+  const batch = join(f.opts.quarantineRoot, "2026-07-11", "codex", "a");
+  const archive = () =>
+    moveToQuarantine({
+      source,
+      sourceRoot: f.providerRoot,
+      provider: "codex",
+      quarantineRoot: f.opts.quarantineRoot,
+      today: "2026-07-11",
+    });
+  return { source, batch, archive };
+}
+
+test("cross-device archive: a failed copy leaves the source and no partial copy", async (t) => {
+  const { source, batch, archive } = await archiveFixture(t, {
+    cp: async (_source, target) => {
+      await fs.writeFile(target, "synthetic part");
+      throw Object.assign(new Error("synthetic full disk"), { code: "ENOSPC" });
+    },
+  });
+  await assert.rejects(archive, { code: "ENOSPC" });
+  assert.equal(await fs.readFile(source, "utf8"), "synthetic session log");
+  assert.deepEqual(await fs.readdir(batch), []);
+});
+
+test("cross-device archive: a source file that cannot be removed does not pile up copies", async (t) => {
+  const { source, batch, archive } = await archiveFixture(t, {
+    rm: async (path, opts, { source: src, realRm }) => {
+      if (path === src) throw Object.assign(new Error("synthetic open file"), { code: "EBUSY" });
+      return realRm(path, opts);
+    },
+  });
+  await assert.rejects(archive, { code: "EBUSY" });
+  await assert.rejects(archive, { code: "EBUSY" });
+  assert.equal(await fs.readFile(source, "utf8"), "synthetic session log");
+  assert.deepEqual(await fs.readdir(batch), []);
+});
+
+test("cross-device archive: the copy keeps the modification time", async (t) => {
+  const { source, archive } = await archiveFixture(t);
+  const old = new Date("2026-01-02T03:04:05Z");
+  await fs.utimes(source, old, old);
+  const target = await archive();
+  assert.equal(await fs.readFile(target, "utf8"), "synthetic session log");
+  assert.equal((await fs.stat(target)).mtime.getTime(), old.getTime());
+  await assert.rejects(fs.stat(source), { code: "ENOENT" });
+});
