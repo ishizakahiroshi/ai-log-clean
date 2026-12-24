@@ -56,7 +56,9 @@ export async function readLastRun(opts = {}) {
  * null. last-run.json is written only by a run that reached the end, so a
  * non-zero scheduler result for a start newer than last-run.json's finishedAt
  * means that job failed before the cleanup ran (npx fetch, PowerShell, config
- * load, ...). Without both timestamps nothing can be compared → null.
+ * load, ...). The same holds when no run was ever recorded. Without a start
+ * time, or with a record that has no usable finishedAt, nothing can be
+ * compared → null.
  *
  * @param {{ lastRun?: object|null, scheduleLastRun?: Date|string|null, scheduleLastExitCode?: number|null }} opts
  * @returns {number|null}
@@ -72,7 +74,9 @@ export function jobFailedAfterLastRun({
   const started = toTime(scheduleLastRun);
   const finished =
     lastRun && typeof lastRun === "object" ? toTime(lastRun.finishedAt) : null;
-  if (started === null || finished === null) return null;
+  if (started === null) return null;
+  if (lastRun === null || lastRun === undefined) return code;
+  if (finished === null) return null;
   return started > finished ? code : null;
 }
 

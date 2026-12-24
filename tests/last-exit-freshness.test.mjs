@@ -69,6 +69,15 @@ test("status: Result reports the newer failed job instead of the older success",
   assert.equal(lines[3], "Result    exit 1 · job failed before run");
 });
 
+test("doctor / status: a job that has failed since install is reported without any last-run.json", () => {
+  const schedule = { installed: true, enabled: true, lastRun: NEWER_JOB_START, lastExitCode: 1 };
+  const lines = formatStatusLines({ schedule, lastRun: null, lastRunPath: "/synthetic/last-run.json", now: NOW });
+  assert.equal(lines[3], "Result    exit 1 · job failed before run");
+  const r = checkLastExit({ lastRun: null, scheduleLastExitCode: 1, scheduleLastRun: NEWER_JOB_START });
+  assert.equal(r.status, "!!");
+  assert.match(r.detail, /no run has finished yet/);
+});
+
 test("status: Result keeps last-run when the scheduler result is for that run", () => {
   const lines = formatStatusLines({
     schedule: {

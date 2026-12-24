@@ -124,6 +124,9 @@ versions.
   that failed before the cleanup went unreported.
 - Windows: `disable` / `enable` without a registered job say to run `install`
   first instead of repeating a possibly unreadable `schtasks` message.
+- `status` (Result) and `doctor` (Last exit) also say that the scheduled job
+  failed before the cleanup when no run has ever finished, for example when
+  the job has been failing since `install`.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).

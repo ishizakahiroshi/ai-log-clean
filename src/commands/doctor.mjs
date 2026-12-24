@@ -131,7 +131,7 @@ export function checkLastExit({
       id: "lastExit",
       label: "Last exit",
       status: "!!",
-      detail: `${failedJob} (job failed before run; last-run.json is from an earlier run)`,
+      detail: `${failedJob} (job failed before run; ${lastRun ? "last-run.json is from an earlier run" : "no run has finished yet"})`,
       fix: "run: npx -y github:ishizakahiroshi/ai-log-clean run --dry-run",
     };
   }
