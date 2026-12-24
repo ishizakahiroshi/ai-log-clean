@@ -621,10 +621,12 @@ export async function run(argv) {
     }
 
     process.stdout.write(formatRestoreReport(result));
-    if (result.restored > 0) {
+    if (!dryRun && result.restored > 0) {
       process.stdout.write(
         "Restored logs keep their old dates, so the next run may archive them again. " +
-          "To keep them, raise retention_days in ~/.ai-log-clean/config.toml or run 'ai-log-clean disable'.\n",
+          "To keep them, run 'ai-log-clean disable' or raise retention_days in ~/.ai-log-clean/config.toml. " +
+          "If the job was installed with --retention-days, that number overrides [defaults]: " +
+          "also re-run install without it.\n",
       );
     }
 

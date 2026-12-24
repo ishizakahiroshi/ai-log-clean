@@ -228,8 +228,21 @@ test("quarantine restore: names an unknown date, and warns that old logs are arc
   assert.equal(cli(["run", "--provider", "codex"], { home: h }).code, 0);
   assert.equal(existsSync(log), false);
   const date = cli(["quarantine", "list"], { home: h }).out.slice(0, 10);
+  const plan = cli(["quarantine", "restore", date, "--dry-run"], { home: h });
+  assert.equal(plan.code, 0, plan.err);
+  assert.match(plan.out, /^Would restore 1 file/);
+  assert.doesNotMatch(plan.out, /Restored logs/, "a dry run restored nothing");
   const back = cli(["quarantine", "restore", date], { home: h });
   assert.equal(back.code, 0, back.err);
   assert.equal(existsSync(log), true);
   assert.match(back.out, /next run may archive them again/);
+
+  // A job installed with --retention-days ignores [defaults], so raising the
+  // value there is not enough and the message has to say so.
+  assert.match(back.out, /installed with --retention-days.*re-run install without/);
+  writeFileSync(join(h, ".ai-log-clean", "config.toml"), "[defaults]\nretention_days = 36500\n");
+  assert.equal(cli(["run", "--provider", "codex"], { home: h }).code, 0);
+  assert.equal(existsSync(log), true, "a job without a pinned value follows config.toml");
+  assert.equal(cli(["run", "--provider", "codex", "--retention-days", "60"], { home: h }).code, 0);
+  assert.equal(existsSync(log), false, "a pinned value wins over config.toml");
 });
