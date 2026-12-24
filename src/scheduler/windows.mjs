@@ -15,7 +15,7 @@
  * No elevation. Interactive user task — runs under the current user.
  */
 
-import { mkdir, writeFile, copyFile, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, writeFile, copyFile, readFile, rm, rmdir, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -230,6 +230,17 @@ export async function uninstall() {
     await rm(paths.xml, { force: true });
   } catch {
     // ignore
+  }
+}
+
+/** `uninstall --purge`: remove the files install put under %LOCALAPPDATA%. */
+export async function purgeFiles() {
+  const { dir, vbs, ps1, xml } = installPaths();
+  for (const file of [vbs, ps1, xml]) await rm(file, { force: true });
+  try {
+    await rmdir(dir);
+  } catch {
+    // absent, or holds something install did not write
   }
 }
 

@@ -40,21 +40,24 @@ export async function run(argv) {
   try {
     await scheduler.uninstall();
   } catch (err) {
-    // Don't let an unregistered (or unimplemented) scheduler block --purge.
-    // A user purging a half-installed setup, or one that was never installed,
-    // should still be able to wipe config + quarantine.
+    // Don't let a scheduler failure block --purge: the user should still be
+    // able to wipe config + quarantine. (A job that was never registered is
+    // not a failure.) The exit code reports it below.
     schedulerError = err instanceof Error ? err.message : String(err);
   }
 
   if (values.purge) {
     await rm(CONFIG_DIR, { recursive: true, force: true });
     if (schedulerError) {
-      process.stdout.write(
-        `purged ${CONFIG_DIR} (scheduler uninstall reported: ${schedulerError})\n`,
+      // The job may still run, now with the default settings: not a success.
+      process.stdout.write(`purged ${CONFIG_DIR}\n`);
+      process.stderr.write(
+        `scheduler uninstall failed: ${schedulerError}\nThe daily job may still be registered.\n`,
       );
-    } else {
-      process.stdout.write(`uninstalled and purged ${CONFIG_DIR}\n`);
+      return 1;
     }
+    if (typeof scheduler.purgeFiles === "function") await scheduler.purgeFiles();
+    process.stdout.write(`uninstalled and purged ${CONFIG_DIR}\n`);
     return 0;
   }
 

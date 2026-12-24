@@ -10,7 +10,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import * as windows from "../src/scheduler/windows.mjs";
 
 // Synthetic install location with a non-ASCII user name.
@@ -186,3 +189,57 @@ for (const verb of ["disable", "enable"]) {
     await assert.rejects(() => windows[verb](), /no scheduled task named ai-log-clean is registered; run install first/);
   });
 }
+
+/**
+ * `uninstall --purge` in a child process: the config directory is fixed when
+ * the modules load, so home and LOCALAPPDATA must point into a temp folder
+ * before that. schtasks / launchctl / systemctl are replaced.
+ */
+function purgeInChild(t, { taskState }) {
+  const home = mkdtempSync(join(tmpdir(), "alc-purge-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const local = join(home, "AppData", "Local");
+  const installDir = join(local, "ai-log-clean");
+  const configDir = join(home, ".ai-log-clean");
+  for (const d of [installDir, configDir]) mkdirSync(d, { recursive: true });
+  for (const f of ["run.ps1", "run-hidden.vbs", "task.xml"]) writeFileSync(join(installDir, f), "synthetic");
+  writeFileSync(join(configDir, "config.toml"), "[defaults]\nretention_days = 60\n");
+  const src = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
+  const url = (...p) => JSON.stringify(new URL(`file:///${join(src, ...p).replace(/\\/g, "/").replace(/^\//, "")}`).href);
+  const code = taskState === "absent" ? 0 : 1;
+  const harness = `
+    for (const os of ["windows", "macos", "linux"]) {
+      const { deps } = await import(${url("scheduler", "X.mjs")}.replace("X.mjs", os + ".mjs"));
+      deps.runCommand = async () => ({ code: ${code}, stdout: "", stderr: "synthetic refusal" });
+      deps.taskFileState = async () => ${JSON.stringify(taskState)};
+    }
+    const { run } = await import(${url("commands", "uninstall.mjs")});
+    process.exitCode = await run(["--purge"]);
+  `;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", harness], {
+    encoding: "utf8",
+    timeout: 60_000,
+    env: { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: local, APPDATA: join(home, "AppData", "Roaming") },
+  });
+  return { r, installDir, configDir };
+}
+
+test("uninstall --purge removes the config and, on Windows, the installed scripts", (t) => {
+  const { r, installDir, configDir } = purgeInChild(t, { taskState: "absent" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(existsSync(configDir), false);
+  if (process.platform === "win32") assert.equal(existsSync(installDir), false);
+});
+
+test("windows uninstall --purge: exits 1 while the task may still be registered", (t) => {
+  if (process.platform !== "win32") {
+    t.skip("only the Windows backend can tell");
+    return;
+  }
+  const { r, installDir, configDir } = purgeInChild(t, { taskState: "present" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /synthetic refusal/);
+  assert.match(r.stderr, /may still be registered/);
+  assert.equal(existsSync(configDir), false, "the config is still purged as asked");
+  assert.equal(existsSync(join(installDir, "run.ps1")), true, "the scripts of a live task stay");
+});

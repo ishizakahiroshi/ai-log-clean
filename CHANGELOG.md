@@ -135,6 +135,9 @@ versions.
   flags with exit 2 as well: `disable --dry-run` used to pause the job for
   real. `quarantine restore` / `prune` reject extra arguments instead of
   ignoring a second date.
+- `uninstall --purge` exits 1 and says that the daily job may still be
+  registered when it could not be removed; it used to exit 0. On Windows it
+  also removes the scripts that `install` put in `%LOCALAPPDATA%\ai-log-clean`.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).
