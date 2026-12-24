@@ -108,6 +108,11 @@ versions.
   profile, so such a job used to stop with `node` not found every day. With
   Homebrew the job also keeps working after `brew upgrade` removes the old
   Node.js version directory. Re-run `install` to update an existing job.
+- macOS: `disable` stops the job right away. It used to only mark the job so
+  that it would not load at the next login; until then the daily run still
+  fired and `status` / `doctor` kept saying `enabled`. `enable` loads the job
+  back without a new login. If you ran `disable` with an earlier version, run
+  `disable` once more.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).

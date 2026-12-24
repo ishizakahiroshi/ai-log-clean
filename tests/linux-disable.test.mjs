@@ -11,6 +11,7 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as linux from "../src/scheduler/linux.mjs";
+import * as macos from "../src/scheduler/macos.mjs";
 
 function recordSystemctl(t, answers = {}) {
   const calls = [];
@@ -78,4 +79,49 @@ test("linux status: enable mark present → enabled", async (t) => {
   });
   const s = await linux.status();
   assert.equal(s.enabled, true);
+});
+
+/**
+ * Minimal launchd model: `disable` marks only, `bootout` unloads, `bootstrap`
+ * loads unless marked disabled, `print` succeeds while loaded.
+ */
+async function fakeLaunchd(t, { loaded = true, marked = false } = {}) {
+  const home = await withFakeHome(t);
+  await mkdir(join(home, "Library", "LaunchAgents"), { recursive: true });
+  await writeFile(join(home, "Library", "LaunchAgents", `${macos.LABEL}.plist`), "<plist/>");
+  const state = { loaded, marked };
+  t.mock.method(macos.deps, "runCommand", async (cmd, args) => {
+    assert.equal(cmd, "launchctl");
+    const reply = (code, stdout = "") => ({ code, stdout, stderr: code === 0 ? "" : `synthetic ${args[0]} failure` });
+    switch (args[0]) {
+      case "disable": state.marked = true; return reply(0);
+      case "enable": state.marked = false; return reply(0);
+      case "bootout": { const was = state.loaded; state.loaded = false; return reply(was ? 0 : 3); }
+      case "bootstrap": if (state.marked) return reply(5); state.loaded = true; return reply(0);
+      case "print": return reply(state.loaded ? 0 : 113, "state = not running\nruns = 0\n");
+      case "print-disabled": return reply(0, `disabled services = {\n\t"${macos.LABEL}" => ${state.marked ? "disabled" : "enabled"}\n}\n`);
+      default: return reply(1);
+    }
+  });
+  return state;
+}
+
+test("macos disable: unloads the job as well, so today's run does not fire", async (t) => {
+  const state = await fakeLaunchd(t);
+  assert.equal((await macos.status()).enabled, true);
+  await macos.disable();
+  assert.deepEqual(state, { loaded: false, marked: true });
+  assert.equal((await macos.status()).enabled, false);
+});
+
+test("macos enable: loads the job again after disable", async (t) => {
+  const state = await fakeLaunchd(t, { loaded: false, marked: true });
+  await macos.enable();
+  assert.deepEqual(state, { loaded: true, marked: false });
+  assert.equal((await macos.status()).enabled, true);
+});
+
+test("macos status: a job that is loaded but marked disabled is not 'enabled'", async (t) => {
+  await fakeLaunchd(t, { loaded: true, marked: true });
+  assert.equal((await macos.status()).enabled, false);
 });
