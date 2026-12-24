@@ -43,9 +43,11 @@ Subcommands:
               --retention-days N    pin N into the job (default: read config.toml)
               --ref COMMIT          pin the job to one commit, 7-40 hex digits
                                     (default: run the main HEAD of each day)
+              --delete              the job deletes instead of archiving
               --yes                 skip interactive prompts
   uninstall   Remove the schedule
-              --purge               also remove ~/.ai-log-clean/ config + logs
+              --purge               also remove ~/.ai-log-clean/: config, logs
+                                    and every quarantined file
   disable     Temporarily stop the schedule (keep config)
   enable      Resume the schedule
   status      Show schedule registration + last run summary
@@ -53,11 +55,11 @@ Subcommands:
   run         Run cleanup once (this is what the scheduler invokes)
               --dry-run             plan only, no changes
               --delete              actually delete (default is archive-only)
-               --retention-days N    override per-run
-               --budget SIZE         capacity limit (for example 2GB)
-               --provider NAME       limit to one provider
-               --max-deletes N       cap removals per run
-               --json                output one JSON object (progress goes to stderr)
+              --retention-days N    override per-run
+              --budget SIZE         capacity limit (for example 2GB)
+              --provider NAME       limit to one provider
+              --max-deletes N       cap removals per run
+              --json                output one JSON object (progress goes to stderr)
   list        Show current size + oldest file per provider
               --json                output one JSON object
   init        Write a config.toml template to ~/.ai-log-clean/
@@ -68,13 +70,13 @@ Subcommands:
               restore <YYYY-MM-DD> [--provider NAME] [--dry-run] [--force]
 
 Examples:
-  bunx github:ishizakahiroshi/ai-log-clean --dry-run
-  bunx github:ishizakahiroshi/ai-log-clean --dry-run --retention-days 30
-  bunx github:ishizakahiroshi/ai-log-clean install --at 12:00 --retention-days 60
-  bunx github:ishizakahiroshi/ai-log-clean list
-  bunx github:ishizakahiroshi/ai-log-clean doctor
-  bunx github:ishizakahiroshi/ai-log-clean quarantine list
-  bunx github:ishizakahiroshi/ai-log-clean uninstall --purge
+  npx -y github:ishizakahiroshi/ai-log-clean --dry-run
+  npx -y github:ishizakahiroshi/ai-log-clean --dry-run --retention-days 30
+  npx -y github:ishizakahiroshi/ai-log-clean install --at 12:00 --retention-days 60
+  npx -y github:ishizakahiroshi/ai-log-clean list
+  npx -y github:ishizakahiroshi/ai-log-clean doctor
+  npx -y github:ishizakahiroshi/ai-log-clean quarantine list
+  npx -y github:ishizakahiroshi/ai-log-clean uninstall --purge
 
 Documentation: https://github.com/ishizakahiroshi/ai-log-clean
 `;

@@ -45,13 +45,13 @@ ai-log-clean/
 │  ├─ scheduler/             # OS 別スケジューラ登録（windows / macos / linux）
 │  └─ utils/                 # 共有ユーティリティ（fs 等）
 ├─ tests/
-│  └─ unit.test.mjs          # node --test で走る unit テスト（CI で 3 OS 実行）
+│  └─ *.test.mjs             # node --test で走るテスト（CI で 3 OS 実行・合成データと偽のホームだけを使う）
 ├─ assets/
 │  └─ run-hidden.vbs         # Windows 用コンソール非表示 VBS（install 時に展開）
 ├─ scripts/
 │  └─ secrets-scan.dual.mjs  # doxguard 実行アダプタ（secrets-scan.staged.mjs 含む）
 ├─ .husky/pre-commit         # layer 2 hook
-├─ .github/workflows/        # layer 3 CI (secrets-scan.yml / ci.yml = smoke + unit tests)
+├─ .github/workflows/        # layer 3 CI (secrets-scan.yml / gitleaks.yml / ci.yml = smoke + unit tests)
 └─ docs/local/               # 非公開ノート（gitignored）
 ```
 
@@ -70,7 +70,7 @@ ai-log-clean/
 
 - clone 直後に 1 回: `npm install` のあと `npm run hooks`（pre-commit の hook を入れる。`prepare` は置かない。`npx -y github:...` の取得のたびに利用者の PC で devDependencies を入れて実行させないため）
 - ローカルで実行: `node src/cli.mjs --dry-run` または `bun src/cli.mjs --dry-run`
-- テスト実行: `node --test tests/unit.test.mjs`
+- テスト実行: `npm test`（`node --test tests/*.test.mjs`。CI は 3 OS × Node 22 / 24）
 - secrets-scan 手動実行: `node scripts/secrets-scan.dual.mjs --native-only --staged`（doxguard）
 - **ビルドステップなし**: `.mjs` を直接配布。`main` に push したら次回 `npx -y` 起動で即反映（bunx は cache のため強制リフレッシュが必要）
 
