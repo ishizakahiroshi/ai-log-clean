@@ -84,6 +84,13 @@ for (const args of [
   ["quarantine", "prune", "--dryrun"],
   ["quarantine", "restore", "2026-07-10", "--dryrun"],
   ["quarantine", "restore", "2026-07-10", "--force=false"],
+  ["quarantine", "restore", "2026-07-10", "2026-07-11"],
+  ["quarantine", "prune", "2026-07-10"],
+  ["list", "--jsn"],
+  ["list", "--json=false"],
+  ["status", "--jsn"],
+  ["doctor", "--fix"],
+  ["init", "--force"],
 ]) {
   test(`${args.join(" ")} is rejected with exit 2`, () => {
     const r = cli(args);
@@ -145,3 +152,28 @@ test("an unknown subcommand is named", () => {
   assert.match(r.err, /unknown subcommand: "quarantin"/);
   assert.equal(r.out, "");
 });
+
+// Not through the CLI: a regression would pause the real scheduled job.
+for (const name of ["disable", "enable"]) {
+  test(`${name} --dry-run is refused before the scheduler is asked`, async (t) => {
+    const calls = [];
+    for (const os of ["windows", "macos", "linux"]) {
+      const { deps } = await import(`../src/scheduler/${os}.mjs`);
+      t.mock.method(deps, "runCommand", async (cmd) => {
+        calls.push(cmd);
+        return { code: 0, stdout: "", stderr: "" };
+      });
+    }
+    let err = "";
+    t.mock.method(process.stderr, "write", (s) => {
+      err += s;
+      return true;
+    });
+    const { run } = await import(`../src/commands/${name}.mjs`);
+    const code = await run(["--dry-run"]);
+    t.mock.restoreAll();
+    assert.equal(code, 2);
+    assert.match(err, /--dry-run/);
+    assert.deepEqual(calls, []);
+  });
+}

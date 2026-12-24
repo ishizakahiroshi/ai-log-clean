@@ -131,6 +131,10 @@ versions.
   for example) the partial copy is removed, so it can no longer be restored in
   place of the full log, and a log file that is still open no longer leaves
   another copy in quarantine every day. Modification times are kept.
+- `disable`, `enable`, `init`, `doctor`, `status` and `list` reject unknown
+  flags with exit 2 as well: `disable --dry-run` used to pause the job for
+  real. `quarantine restore` / `prune` reject extra arguments instead of
+  ignoring a second date.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).

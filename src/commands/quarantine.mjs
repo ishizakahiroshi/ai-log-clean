@@ -556,6 +556,12 @@ export async function run(argv) {
   }
 
   const action = positionals[0] ?? "list";
+  // `restore` takes one date; a second one would otherwise be dropped silently.
+  const extra = positionals[action === "restore" ? 2 : 1];
+  if (["list", "prune", "restore"].includes(action) && extra !== undefined) {
+    process.stderr.write(`unexpected argument: ${JSON.stringify(extra)}\n${USAGE}`);
+    return 2;
+  }
 
   if (action === "list") {
     const batches = await listQuarantineBatches({ quarantineRoot: QUARANTINE_DIR });

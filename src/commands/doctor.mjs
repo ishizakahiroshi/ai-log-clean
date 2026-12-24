@@ -6,6 +6,7 @@ import { resolveNpxPath, GITHUB_SPEC, jobPinnedRetention } from "../scheduler/co
 import { readLastRun, jobFailedAfterLastRun } from "../utils/last-run.mjs";
 import { readClaudeSettings } from "../providers/claude-code-settings.mjs";
 import { providerPolicy } from "../utils/provider-policy.mjs";
+import { parseOptionsOrReport } from "../utils/errors.mjs";
 
 const LABEL_WIDTH = 10;
 const INSTALL_HINT = `run: npx -y ${GITHUB_SPEC} install`;
@@ -265,10 +266,11 @@ function formatCheckLine(r) {
 }
 
 /**
- * @param {string[]} _argv unused (no flags yet)
+ * @param {string[]} argv no flags yet; anything given is refused
  * @returns {Promise<number>} 0 all ok / neutral, 1 if any !!
  */
-export async function run(_argv) {
+export async function run(argv) {
+  if (parseOptionsOrReport(argv) === null) return 2;
   const results = [];
 
   results.push(checkNodeVersion(process.version));

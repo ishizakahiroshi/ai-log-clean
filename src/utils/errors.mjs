@@ -7,6 +7,27 @@
 
 import { basename } from "node:path";
 import { homedir } from "node:os";
+import { parseArgs } from "node:util";
+
+/**
+ * Strict option parsing for subcommands with few or no flags. On an unknown
+ * flag, a stray argument or a value on an on/off flag it writes the reason to
+ * stderr and returns null (the caller exits with 2).
+ *
+ * @param {string[]} argv
+ * @param {import("node:util").ParseArgsConfig["options"]} [options]
+ * @returns {Record<string, any> | null}
+ */
+export function parseOptionsOrReport(argv, options = {}) {
+  try {
+    return parseArgs({ args: argv, options, strict: true, allowPositionals: false }).values;
+  } catch (err) {
+    process.stderr.write(
+      `${err instanceof Error ? err.message : String(err)}\nSee 'ai-log-clean --help' for usage.\n`,
+    );
+    return null;
+  }
+}
 
 /**
  * Format a whole-provider failure for stderr.
