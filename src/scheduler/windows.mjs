@@ -340,7 +340,9 @@ export async function status() {
       nextRun: tryParseDate(info.next),
       // Task Scheduler uses a 1999-11-30 sentinel for "never ran".
       lastRun: last && last.getFullYear() >= 2000 ? last : null,
-      lastExitCode: normalizeSchtasksLastResult(info.result),
+      // The cmdlet gives an unsigned number; `| 0` makes it signed like the
+      // schtasks text, so npm's -4058 does not read as 4294963238.
+      lastExitCode: Number.isInteger(info.result) ? normalizeSchtasksLastResult(info.result | 0) : null,
     };
   }
 

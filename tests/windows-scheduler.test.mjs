@@ -180,6 +180,26 @@ test("windows status: never-ran task and unavailable cmdlets", async (t) => {
   assert.equal(s.lastExitCode, 1);
 });
 
+// Get-ScheduledTaskInfo returns the result as an unsigned number, schtasks
+// prints the same bits signed. Node and npm exit codes such as -4058 (ENOENT)
+// must read the same from both.
+test("windows status: a negative exit code keeps its sign", async (t) => {
+  let cmdlets = true;
+  t.mock.method(windows.deps, "runCommand", async (cmd) => {
+    if (!/powershell/i.test(cmd)) return { code: 0, stdout: "Last Result: -4058\r\n", stderr: "" };
+    return cmdlets
+      ? {
+          code: 0,
+          stdout: '{"enabled":true,"next":"","last":"2026-12-23T03:00:05Z","result":4294963238}',
+          stderr: "",
+        }
+      : { code: 1, stdout: "", stderr: "synthetic policy block" };
+  });
+  assert.equal((await windows.status()).lastExitCode, -4058);
+  cmdlets = false;
+  assert.equal((await windows.status()).lastExitCode, -4058);
+});
+
 for (const verb of ["disable", "enable"]) {
   test(`windows ${verb}: says to run install when no task is registered`, async (t) => {
     recordSchtasks(t, {
