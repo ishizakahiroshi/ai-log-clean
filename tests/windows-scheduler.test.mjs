@@ -130,3 +130,59 @@ test("windows uninstall: other non-zero exit with the task still registered is a
   });
   await assert.rejects(() => windows.uninstall(), /synthetic failure/);
 });
+
+// What schtasks prints on a Japanese Windows once its console code page has
+// been read as UTF-8: no label or weekday survives.
+const GARBLED_LIST =
+  "\uFFFD^\uFFFDX\uFFFDN\uFFFD\uFFFD: \\\\ai-log-clean\r\n\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD: \uFFFD\uFFFD\uFFFD\uFFFD\r\nLast Run Time: 2026/12/22 \uFFFD\uFFFD 12:00:05\r\n";
+
+test("windows status: does not depend on the Windows display language", async (t) => {
+  t.mock.method(windows.deps, "runCommand", async (cmd) =>
+    /powershell/i.test(cmd)
+      ? {
+          code: 0,
+          stdout: '{"enabled":false,"next":"2026-12-24T03:00:00Z","last":"2026-12-23T03:00:05Z","result":1}\r\n',
+          stderr: "",
+        }
+      : { code: 0, stdout: GARBLED_LIST, stderr: "" },
+  );
+  const s = await windows.status();
+  assert.equal(s.installed, true);
+  assert.equal(s.enabled, false);
+  assert.equal(s.nextRun?.toISOString(), "2026-12-24T03:00:00.000Z");
+  assert.equal(s.lastRun?.toISOString(), "2026-12-23T03:00:05.000Z");
+  assert.equal(s.lastExitCode, 1);
+});
+
+test("windows status: never-ran task and unavailable cmdlets", async (t) => {
+  const fake = t.mock.method(windows.deps, "runCommand", async (cmd) =>
+    /powershell/i.test(cmd)
+      ? { code: 0, stdout: '{"enabled":true,"next":"","last":"1999-11-30T00:00:00Z","result":267011}', stderr: "" }
+      : { code: 0, stdout: "", stderr: "" },
+  );
+  assert.deepEqual(await windows.status(), {
+    installed: true,
+    enabled: true,
+    nextRun: null,
+    lastRun: null,
+    lastExitCode: null,
+  });
+  fake.mock.mockImplementation(async (cmd) =>
+    /powershell/i.test(cmd)
+      ? { code: 1, stdout: "", stderr: "synthetic policy block" }
+      : { code: 0, stdout: "Scheduled Task State: Disabled\r\nLast Result: 1\r\n", stderr: "" },
+  );
+  const s = await windows.status();
+  assert.equal(s.enabled, false);
+  assert.equal(s.lastExitCode, 1);
+});
+
+for (const verb of ["disable", "enable"]) {
+  test(`windows ${verb}: says to run install when no task is registered`, async (t) => {
+    recordSchtasks(t, {
+      "/Change": { code: 1, stderr: "\uFFFD\uFFFD\uFFFD" },
+      "/Query": { code: 1, stderr: "\uFFFD\uFFFD\uFFFD" },
+    });
+    await assert.rejects(() => windows[verb](), /no scheduled task named ai-log-clean is registered; run install first/);
+  });
+}

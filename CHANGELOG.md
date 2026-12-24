@@ -118,6 +118,12 @@ versions.
   and a scheduled job that failed before the cleanup went unreported.
 - Linux without systemd: `install` says so and suggests cron, instead of
   `spawn systemctl ENOENT`, and leaves no unit files behind.
+- Windows: `status` and `doctor` no longer depend on the Windows display
+  language and region. On a Japanese date format, for example, Next / Last
+  were blank, a disabled job could be shown as `enabled`, and a scheduled job
+  that failed before the cleanup went unreported.
+- Windows: `disable` / `enable` without a registered job say to run `install`
+  first instead of repeating a possibly unreadable `schtasks` message.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).
