@@ -113,6 +113,11 @@ versions.
   fired and `status` / `doctor` kept saying `enabled`. `enable` loads the job
   back without a new login. If you ran `disable` with an earlier version, run
   `disable` once more.
+- Linux: `status` shows the Next / Last times when the system time zone is one
+  JavaScript cannot parse by name (JST, CET and most others). They were blank,
+  and a scheduled job that failed before the cleanup went unreported.
+- Linux without systemd: `install` says so and suggests cron, instead of
+  `spawn systemctl ENOENT`, and leaves no unit files behind.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).

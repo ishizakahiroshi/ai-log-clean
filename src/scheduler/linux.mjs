@@ -20,6 +20,7 @@ import {
   runCommand,
   tryParseDate,
   TASK_LABEL,
+  GITHUB_SPEC,
 } from "./common.mjs";
 
 export const UNIT_NAME = TASK_LABEL;
@@ -40,7 +41,18 @@ function timerPath() {
 }
 
 async function systemctl(args) {
-  return deps.runCommand("systemctl", ["--user", ...args]);
+  try {
+    return await deps.runCommand("systemctl", ["--user", ...args]);
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+    return {
+      code: 127,
+      stdout: "",
+      stderr:
+        "systemctl not found: this system does not use systemd. " +
+        `Run the cleanup from cron instead, for example: npx -y ${GITHUB_SPEC} run`,
+    };
+  }
 }
 
 export async function install(opts) {
@@ -59,6 +71,12 @@ export async function install(opts) {
   await writeFile(timerPath(), timer, { encoding: "utf8", mode: 0o644 });
 
   const reload = await systemctl(["daemon-reload"]);
+  if (reload.code === 127) {
+    // Nothing can run these units here; do not leave a job that looks installed.
+    await rm(servicePath(), { force: true });
+    await rm(timerPath(), { force: true });
+    throw new Error(reload.stderr);
+  }
   if (reload.code !== 0) {
     const hint = lingerHint();
     throw new Error(
@@ -203,7 +221,11 @@ export function systemdUsecToDate(raw) {
   if (raw == null) return null;
   const s = String(raw).trim();
   if (!s || s === "n/a" || s === "0") return null;
-  // Some versions print a wall-clock string instead of usec
+  // systemctl prints a wall-clock string in the local time zone, for example
+  // "Thu 2026-12-24 12:00:00 JST". JS cannot parse most zone names (JST, CET,
+  // "+08", ...), so read the date and time as local time and drop the rest.
+  const wall = s.match(/^(?:[A-Za-z]{3}\s+)?(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:\s+\S+)?$/);
+  if (wall) return tryParseDate(`${wall[1]} ${wall[2]}`);
   if (/[A-Za-z]{3}\s/.test(s) || s.includes("-")) {
     return tryParseDate(s);
   }
