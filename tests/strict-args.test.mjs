@@ -10,7 +10,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -177,3 +177,36 @@ for (const name of ["disable", "enable"]) {
     assert.deepEqual(calls, []);
   });
 }
+
+/** A synthetic home with `count` 90-day-old logs for codex and for copilot. */
+function homeWithOldLogs(name, count) {
+  const h = join(home, name);
+  const old = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+  for (const [dir, prefix, ext] of [
+    [join(h, ".codex", "sessions"), "rollout-", ".jsonl"],
+    [join(h, ".copilot", "logs"), "process-", ".log"],
+  ]) {
+    mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < count; i++) {
+      writeFileSync(join(dir, `${prefix}${i}${ext}`), "synthetic");
+      utimesSync(join(dir, `${prefix}${i}${ext}`), old, old);
+    }
+  }
+  return h;
+}
+
+test("quarantine restore: names an unknown date, and warns that old logs are archived again", () => {
+  const h = homeWithOldLogs("restore-home", 1);
+  const none = cli(["quarantine", "restore", "2026-07-10"], { home: h });
+  assert.equal(none.code, 1);
+  assert.match(none.err, /no quarantine batch for 2026-07-10; .*quarantine list/);
+
+  const log = join(h, ".codex", "sessions", "rollout-0.jsonl");
+  assert.equal(cli(["run", "--provider", "codex"], { home: h }).code, 0);
+  assert.equal(existsSync(log), false);
+  const date = cli(["quarantine", "list"], { home: h }).out.slice(0, 10);
+  const back = cli(["quarantine", "restore", date], { home: h });
+  assert.equal(back.code, 0, back.err);
+  assert.equal(existsSync(log), true);
+  assert.match(back.out, /next run may archive them again/);
+});

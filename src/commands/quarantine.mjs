@@ -598,6 +598,13 @@ export async function run(argv) {
       return 2;
     }
 
+    if (!existsSync(join(QUARANTINE_DIR, date))) {
+      process.stderr.write(
+        `no quarantine batch for ${date}; 'ai-log-clean quarantine list' shows the dates that can be restored\n`,
+      );
+      return 1;
+    }
+
     const dryRun = Boolean(values["dry-run"]);
     let result;
     try {
@@ -614,6 +621,12 @@ export async function run(argv) {
     }
 
     process.stdout.write(formatRestoreReport(result));
+    if (result.restored > 0) {
+      process.stdout.write(
+        "Restored logs keep their old dates, so the next run may archive them again. " +
+          "To keep them, raise retention_days in ~/.ai-log-clean/config.toml or run 'ai-log-clean disable'.\n",
+      );
+    }
 
     // Exit: ≥1 successful (or planned) restore → 0; none / all skip → 1
     if (result.restored >= 1) return 0;

@@ -138,6 +138,9 @@ versions.
 - `uninstall --purge` exits 1 and says that the daily job may still be
   registered when it could not be removed; it used to exit 0. On Windows it
   also removes the scripts that `install` put in `%LOCALAPPDATA%\ai-log-clean`.
+- `quarantine restore` says when there is no batch for the given date, and
+  after a restore that the logs keep their old dates and may be archived again
+  by the next run.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).
