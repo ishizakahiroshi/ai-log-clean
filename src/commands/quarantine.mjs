@@ -16,6 +16,7 @@ import { join, relative, dirname, basename, isAbsolute } from "node:path";
 
 import { QUARANTINE_DIR, PROVIDERS } from "../config.mjs";
 import {
+  PARTIAL_PREFIX,
   walkFiles,
   formatSize,
   assertNoLinksBelowRoot,
@@ -127,7 +128,7 @@ export async function summarizeDateBatch(dateDir) {
   }
 
   for (const e of entries) {
-    if (!e.isDirectory()) continue;
+    if (!e.isDirectory() || e.name.startsWith(PARTIAL_PREFIX)) continue;
     providers.push(e.name);
     const providerDir = join(dateDir, e.name);
     for await (const f of walkFiles(providerDir)) {
@@ -427,7 +428,7 @@ export async function restoreFromQuarantine(opts) {
   };
 
   for (const e of entries) {
-    if (!e.isDirectory()) continue;
+    if (!e.isDirectory() || e.name.startsWith(PARTIAL_PREFIX)) continue;
     const provider = e.name;
     if (onlyProvider && provider !== onlyProvider) continue;
 

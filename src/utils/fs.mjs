@@ -10,10 +10,19 @@
  */
 
 import {
-  readdir, stat, lstat, realpath, mkdir, rename, rm, cp, open, copyFile, chmod, utimes,
+  readdir, stat, lstat, realpath, mkdir, mkdtemp, rename, link, rm, cp, open,
 } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, relative, dirname, isAbsolute, extname, resolve, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+/**
+ * Directory in a quarantine batch, next to the provider directories, that
+ * holds a copy which is not complete yet. One that a stopped run left behind
+ * is not an archived entry: list and restore skip it, and it goes away with
+ * its batch.
+ */
+export const PARTIAL_PREFIX = ".alc-partial-";
 
 /**
  * Raised when a path would leave its provider root. `reason` is a short,
@@ -202,8 +211,10 @@ export async function safeStat(path) {
  *     fires when ~/.ai-log-clean lives on a different volume than the
  *     provider's session directory (e.g. profile on D: with quarantine on C:).
  *     If the copy, or removing a source file afterwards, fails, the copy is
- *     dropped again and the source stays where it was. Each run copies to a
- *     name it created itself, so it never drops the copy of another run.
+ *     dropped again and the source stays where it was. The copy is made in a
+ *     directory of its own (PARTIAL_PREFIX) and gets the entry's name only
+ *     when it is complete, so a run that is stopped halfway leaves nothing
+ *     that looks like an archived entry, and no run drops the copy of another.
  *   - Avoids clobbering an existing quarantine target by appending `.2`,
  *     `.3`, ... — `fs.rename` cannot atomically replace an existing directory
  *     on either POSIX or Windows, and we'd rather keep the older copy than
@@ -221,37 +232,43 @@ export async function moveToQuarantine({ source, sourceRoot, provider, quarantin
   }
   await assertWithinProviderRoot(source, sourceRoot);
   const baseTarget = join(quarantineRoot, today, provider, rel);
-  let target = await pickFreeName(baseTarget);
+  const target = await pickFreeName(baseTarget);
   await mkdir(dirname(target), { recursive: true, mode: 0o700 });
   try {
     await rename(source, target);
+    return target;
   } catch (err) {
-    if (err && err.code === "EXDEV") {
-      // Cross-device: fall back to a copy + remove.
-      const info = await lstat(source);
-      target = await claimFreeName(baseTarget, info.isDirectory());
-      try {
-        await copyToClaimed(source, target, info);
-      } catch (copyErr) {
-        // Nothing was removed from the source yet. A partial copy left here
-        // would take the entry's name, and a later restore would put it back
-        // instead of the full one.
-        await rm(target, { recursive: true, force: true }).catch(() => {});
-        throw copyErr;
-      }
-      try {
-        await rm(source, { recursive: true, force: true });
-      } catch (rmErr) {
-        // A file that cannot be removed (still open, for example) is intact,
-        // so drop the copy: otherwise every daily run adds another one. A
-        // directory may already be half removed; there the copy must stay.
-        const left = await lstat(source).catch(() => null);
-        if (left?.isFile()) await rm(target, { force: true }).catch(() => {});
-        throw rmErr;
-      }
-    } else {
-      throw err;
-    }
+    if (err?.code !== "EXDEV") throw err;
+  }
+  return copyToQuarantine(source, baseTarget, join(quarantineRoot, today));
+}
+
+/** The cross-device part of moveToQuarantine: copy, then remove the source. */
+async function copyToQuarantine(source, baseTarget, batchDir) {
+  const isDirectory = (await lstat(source)).isDirectory();
+  const partialDir = await mkdtemp(join(batchDir, PARTIAL_PREFIX));
+  let target;
+  try {
+    const copy = join(partialDir, "payload");
+    await cp(source, copy, {
+      recursive: true,
+      force: false,
+      errorOnExist: true,
+      preserveTimestamps: true,
+    });
+    target = await placeCopy(copy, baseTarget, isDirectory);
+  } finally {
+    await rm(partialDir, { recursive: true, force: true }).catch(() => {});
+  }
+  try {
+    await rm(source, { recursive: true, force: true });
+  } catch (rmErr) {
+    // A file that cannot be removed (still open, for example) is intact,
+    // so drop the copy: otherwise every daily run adds another one. A
+    // directory may already be half removed; there the copy must stay.
+    const left = await lstat(source).catch(() => null);
+    if (left?.isFile()) await rm(target, { force: true }).catch(() => {});
+    throw rmErr;
   }
   return target;
 }
@@ -276,42 +293,52 @@ async function pickFreeName(basePath) {
 }
 
 /**
- * Like pickFreeName, but creates the (empty) target, which fails when the name
- * exists. Two runs that archive the same entry at the same time then copy to
- * different names. With a shared one, the run that finds the source already
- * gone would drop the only complete copy.
+ * Give a complete copy the first free name, without replacing an entry that
+ * another run puts there at the same time.
  */
-async function claimFreeName(basePath, isDirectory) {
+async function placeCopy(copy, basePath, isDirectory) {
   for (const candidate of quarantineNames(basePath)) {
+    if (existsSync(candidate)) continue;
     try {
-      if (isDirectory) await mkdir(candidate, { mode: 0o700 });
-      else await (await open(candidate, "wx", 0o600)).close();
+      if (isDirectory) await renameDirectory(copy, candidate);
+      else await linkOrRename(copy, candidate);
       return candidate;
     } catch (err) {
-      if (err?.code !== "EEXIST") throw err;
+      if (!existsSync(candidate)) throw err;
     }
   }
   throw namesTakenError(basePath);
 }
 
-/** Copy to a target made by claimFreeName, keeping mode and modification times. */
-async function copyToClaimed(source, target, info) {
-  if (info.isDirectory()) {
-    // One child at a time: cp refuses a target directory that already exists.
-    for (const name of await readdir(source)) {
-      await cp(join(source, name), join(target, name), {
-        recursive: true,
-        force: false,
-        errorOnExist: true,
-        preserveTimestamps: true,
-      });
+/** rename refuses a directory that has content. On Windows it also fails while
+ * a virus scanner still holds a file that was just written: wait for that. */
+async function renameDirectory(from, to) {
+  for (let wait = 50; ; wait *= 2) {
+    try {
+      return await rename(from, to);
+    } catch (err) {
+      const held = ["EPERM", "EACCES", "EBUSY"].includes(err?.code);
+      if (!held || wait > 1000 || existsSync(to)) throw err;
+      await sleep(wait);
     }
-    await chmod(target, info.mode);
-  } else {
-    // Not cp: it replaces an existing file by removing it first, which would
-    // free the claimed name for another run.
-    await copyFile(source, target);
-    await utimes(target, info.atime, info.mtime);
+  }
+}
+
+/** rename would replace an existing file; a hard link never does. */
+async function linkOrRename(from, to) {
+  try {
+    await link(from, to);
+  } catch (err) {
+    if (err?.code === "EEXIST") throw err;
+    // No hard links on this volume (exFAT, for example): create the name,
+    // which fails when it exists, and replace that empty file.
+    await (await open(to, "wx", 0o600)).close();
+    try {
+      await rename(from, to);
+    } catch (renameErr) {
+      await rm(to, { force: true });
+      throw renameErr;
+    }
   }
 }
 

@@ -131,6 +131,12 @@ versions.
   for example) the partial copy is removed, so it can no longer be restored in
   place of the full log, and a log file that is still open no longer leaves
   another copy in quarantine every day. Modification times are kept.
+- Archiving to a quarantine on another drive: two runs at the same time no
+  longer remove each other's copy of a log.
+- Archiving to a quarantine on another drive: when the run is stopped in the
+  middle of a copy (shutdown, for example), `quarantine list` and `restore` no
+  longer show or restore the partial copy. The full log is still in its place,
+  and the partial copy is removed with its batch after 30 days.
 - `disable`, `enable`, `init`, `doctor`, `status` and `list` reject unknown
   flags with exit 2 as well: `disable --dry-run` used to pause the job for
   real. `quarantine restore` / `prune` reject extra arguments instead of
