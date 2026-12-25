@@ -7,7 +7,7 @@
  * restore moves files back to each provider's source root. Absolute original
  * paths are not stored; destination is join(providerSourceRoot, rel).
  * Collisions are skipped unless restore is explicitly given --force.
- * What was put back is recorded (utils/restored.mjs), so that `run` leaves it
+ * What is put back is recorded (utils/restored.mjs), so that `run` leaves it
  * alone for 30 days.
  */
 
@@ -393,8 +393,8 @@ async function pruneEmptyDirs(dir) {
  *   dryRun?: boolean,
  *   force?: boolean,
  *   providerRoots?: Record<string, string | ((rel: string) => string)>,
- *   onRestored?: (dest: string) => Promise<void>,
- * }} opts `onRestored` is told about every file as soon as it is back
+ *   onRestore?: (dest: string) => Promise<void>,
+ * }} opts `onRestore` is told about every file just before it is put back
  * @returns {Promise<{
  *   restored: number,
  *   skipped: number,
@@ -499,10 +499,10 @@ export async function restoreFromQuarantine(opts) {
       }
 
       try {
+        await opts.onRestore?.(dest);
         await moveBack(source, dest, sourceRoot, force);
         restored += 1;
         bytes += size;
-        await opts.onRestored?.(dest);
       } catch (err) {
         if (!force && err?.code === "EEXIST") skipped += 1;
         else fail(failureReason(err));
@@ -628,7 +628,7 @@ export async function run(argv) {
         provider: onlyProvider,
         dryRun,
         force: Boolean(values.force),
-        onRestored: recorder.add,
+        onRestore: recorder.add,
       });
     } catch (err) {
       process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
@@ -638,18 +638,19 @@ export async function run(argv) {
     }
 
     process.stdout.write(formatRestoreReport(result));
-    if (recorder.recorded > 0) {
+    if (result.restored > 0 && recorder.recorded > 0) {
       const until = new Date(Date.now() + RESTORED_KEEP_DAYS * 24 * 60 * 60 * 1000);
       process.stdout.write(
         `Restored logs are not cleaned for ${RESTORED_KEEP_DAYS} days (until ${formatLocalDateTime(until)}). ` +
           "They keep their old dates, so after that they are cleaned like any other log. " +
+          "A job pinned with install --ref to an older commit does not do this yet: re-run install. " +
           `To keep them longer, ${KEEP_LONGER}\n`,
       );
     }
-    if (recorder.error) {
+    if (result.restored > 0 && recorder.error) {
       process.stderr.write(
-        `could not record ${result.restored - recorder.recorded} of ${result.restored} restored log(s) ` +
-          `(${failureReason(recorder.error)}), so the next run may clean them again. ` +
+        `could not record the restored logs (${failureReason(recorder.error)}), ` +
+          "so the next run may clean them again. " +
           `To keep them, run 'ai-log-clean disable' or ${KEEP_LONGER}\n`,
       );
     }

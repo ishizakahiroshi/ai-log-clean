@@ -33,12 +33,13 @@ async function makeHome(t) {
     quarantine: (...parts) => p(".ai-log-clean", "quarantine", ...parts),
     list: (...parts) => p(".ai-log-clean", "restored", ...parts),
     cli: (...args) => cli(home, args),
+    cliWith: (preload, ...args) => cli(home, args, [`--import=data:text/javascript,${encodeURIComponent(preload)}`]),
   };
 }
 
-function cli(home, args) {
+function cli(home, args, nodeArgs = []) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [CLI, ...args], {
+    const child = spawn(process.execPath, [...nodeArgs, CLI, ...args], {
       env: {
         ...process.env,
         HOME: home,
@@ -92,6 +93,8 @@ test("a restored log is left alone for 30 days, then cleaned again", async (t) =
   const back = await archiveAndRestore(h);
   assert.match(back.out, /not cleaned for 30 days/);
   assert.doesNotMatch(back.out, /next run may/);
+  // A job pinned to a commit without this feature would still clean them.
+  assert.match(back.out, /install --ref.* older commit .*re-run install/);
 
   await writeAged(other, 90);
   const run = await h.cli("run");
@@ -207,6 +210,7 @@ test("a damaged or unreadable list is reported and stops neither run nor restore
     assert.ok(run.err.includes(`~/.ai-log-clean/restored/${name} is damaged`), run.err);
     assert.match(run.err, new RegExp(`cannot read ~/\\.ai-log-clean/restored/${unreadable}`));
     assert.match(run.err, /archived again/);
+    assert.match(run.err, /removing it stops this message .*still protects/, "the readable part is still in use");
   }
   assert.equal(existsSync(a), true, "the readable part still counts");
   assert.equal(existsSync(h.codex("b")), false, "the cleanup went on");
@@ -221,11 +225,43 @@ test("a damaged or unreadable list is reported and stops neither run nor restore
   const back = await h.cli("quarantine", "restore", date);
   assert.equal(back.code, 0, back.err);
   assert.equal(existsSync(h.codex("b")), true, "the log is back");
-  assert.match(back.err, /could not record 1 of 1 restored log\(s\) \(\w+\).*next run may clean them again/);
+  assert.match(back.err, /could not record the restored logs \(\w+\).*next run may clean them again/);
   assert.doesNotMatch(back.out, /not cleaned for 30 days/);
   const run = await h.cli("run", "--delete");
   assert.equal(run.code, 0, run.err);
   assert.match(run.err, /cannot read ~\/\.ai-log-clean\/restored \(\w+\).*may be deleted/);
+});
+
+test("an empty list is reported as damaged", async (t) => {
+  const h = await makeHome(t);
+  await writeAged(h.codex("a"), 90);
+  await archiveAndRestore(h);
+  const [name] = await fs.readdir(h.list());
+  await fs.writeFile(h.list(name), ""); // what a power failure can leave behind
+  await ageList(h, 1);
+  const run = await h.cli("run");
+  assert.equal(run.code, 0, run.err);
+  assert.match(run.err, /restored\/\d+-[0-9a-f]{8}\.jsonl is damaged/);
+  assert.match((await h.cli("status")).out, /^Restored .*is damaged/m);
+});
+
+test("a log that is back is recorded even when the restore is stopped right then", async (t) => {
+  const h = await makeHome(t);
+  const log = await writeAged(h.codex("a"), 90);
+  assert.equal((await h.cli("run")).code, 0);
+  const [date] = await fs.readdir(h.quarantine());
+  const stopAfterPlacing = `
+    import fsp from "node:fs/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    const { link } = fsp;
+    fsp.link = async (...args) => { await link(...args); process.exit(9); };
+    syncBuiltinESMExports();`;
+  assert.equal((await h.cliWith(stopAfterPlacing, "quarantine", "restore", date)).code, 9);
+  assert.equal(existsSync(log), true, "the log is back");
+
+  const run = await h.cli("run", "--delete");
+  assert.equal(run.code, 0, run.err);
+  assert.equal(existsSync(log), true, "and stays");
 });
 
 test("a dry-run restore and a run without restored logs write no list", async (t) => {

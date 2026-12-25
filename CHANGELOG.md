@@ -42,7 +42,8 @@ versions.
   `run --json`, `restored` in `status --json`). The list is stored in
   `~/.ai-log-clean/restored/`, expires by itself and is removed by
   `uninstall --purge`; if it cannot be read or written, the cleanup and the
-  restore go on and say so.
+  restore go on and say so. A job pinned with `install --ref` to an older
+  commit does not know the list until `install` is re-run.
 - Node.js 22 or later is now required (`engines.node` is `>=22`; Node.js 20
   reached end of life in April 2026). CI runs the unit tests on Node.js 22 and
   24 on Linux, macOS and Windows, `doctor` flags Node.js older than 22, and the

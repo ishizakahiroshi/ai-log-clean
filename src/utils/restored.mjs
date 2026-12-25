@@ -23,13 +23,16 @@ import { groupCandidateUnits } from "./budget.mjs";
 
 export const RESTORED_KEEP_DAYS = 30;
 const KEEP_MS = RESTORED_KEEP_DAYS * 24 * 60 * 60 * 1000;
+/** A list younger than this may be empty because its restore is about to write. */
+const EMPTY_OK_MS = 60 * 1000;
 const NAME_RE = /^(\d+)-[0-9a-f]{8}\.jsonl$/;
 const SHOWN_DIR = "~/.ai-log-clean/restored";
 
 /**
- * Recorder for one restore. A path is written as soon as its log is back, so
- * a restore that is stopped halfway has recorded what it did. After the first
- * failure nothing more is written; `error` holds it.
+ * Recorder for one restore. A path is written just before its log is put
+ * back, so whenever the restore is stopped, every log that is back has been
+ * recorded; the path of a log that never came back has no effect. After the
+ * first failure nothing more is written; `error` holds it.
  */
 export function createRestoredRecorder({ dir = RESTORED_DIR, now = Date.now() } = {}) {
   let handle = null;
@@ -81,7 +84,8 @@ export async function readRestored({ dir = RESTORED_DIR, now = Date.now(), prune
   for (const name of names.sort()) {
     const restoredAt = NAME_RE.exec(name)?.[1];
     if (restoredAt === undefined) continue;
-    if (now - Number(restoredAt) >= KEEP_MS) {
+    const age = now - Number(restoredAt);
+    if (age >= KEEP_MS) {
       // An expired file has no effect; one that stays is tried again next time.
       if (prune) await rm(join(dir, name), { force: true }).catch(() => {});
       continue;
@@ -89,7 +93,8 @@ export async function readRestored({ dir = RESTORED_DIR, now = Date.now(), prune
     try {
       const { found, damaged } = parseList(await readFile(join(dir, name), "utf8"));
       for (const path of found) paths.add(path);
-      if (damaged) problems.push(`${SHOWN_DIR}/${name} is damaged`);
+      const empty = found.length === 0 && age > EMPTY_OK_MS;
+      if (damaged || empty) problems.push(`${SHOWN_DIR}/${name} is damaged`);
     } catch (err) {
       cannotRead(`${SHOWN_DIR}/${name}`, err);
     }

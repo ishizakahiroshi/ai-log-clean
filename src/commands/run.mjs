@@ -329,7 +329,7 @@ export async function run(argv) {
   for (const problem of restoredList.problems) {
     process.stderr.write(
       `restored logs: ${problem}. Logs it names may be ${deleteMode ? "deleted" : "archived again"}; ` +
-        "removing it stops this message.\n",
+        "removing it stops this message and gives up the logs it still protects.\n",
     );
   }
   const keptRestored = { items: 0, bytes: 0 };
