@@ -14,6 +14,9 @@
  *     when the whole group fits under the remaining cap.
  *   - Quarantine entries older than 30 days are removed at the start of
  *     each run (only when not --dry-run).
+ *   - Logs that `quarantine restore` put back are no candidates for 30 days.
+ *     Like `exclude_files` they do not count in the capacity budget either:
+ *     they would push newer logs out.
  */
 
 import { parseArgs } from "node:util";
@@ -39,6 +42,7 @@ import { printDivider, isPrettyStdout } from "../utils/output.mjs";
 import { writeLastRun } from "../utils/last-run.mjs";
 import { appendHistory } from "../utils/last-run.mjs";
 import { QUARANTINE_RETENTION_DAYS, pruneQuarantine } from "../utils/quarantine.mjs";
+import { RESTORED_KEEP_DAYS, findRestored, readRestored } from "../utils/restored.mjs";
 import { parseCliInteger } from "../utils/cli-integer.mjs";
 import {
   budgetCandidateKey,
@@ -71,6 +75,7 @@ export function applyExcludeFiles(candidates, excludeFiles) {
  *   maxDeletes: number,
  *   capped?: boolean,
  *   budget?: { budgetBytes: number, totalBytes: number, afterBytes: number },
+ *   keptRestored?: { items: number, bytes: number },
  *   pretty?: boolean,
  * }} opts
  * @returns {string}
@@ -82,6 +87,7 @@ export function formatRunReport({
   maxDeletes,
   capped = false,
   budget = null,
+  keptRestored = null,
   pretty = false,
 }) {
   const entries = Object.entries(byProvider || {}).filter(
@@ -143,6 +149,12 @@ export function formatRunReport({
       `  budget: ${formatSize(budget.budgetBytes)} · now ${formatSize(budget.totalBytes)} · ${verb} ${formatSize(totalBytes)} · after ~${formatSize(budget.afterBytes)}\n`,
     );
     chunks.push("  budget scope: enabled + detected providers only\n");
+  }
+
+  if (keptRestored?.items > 0) {
+    chunks.push(
+      `  restored logs kept: ${keptRestored.items} items · ${formatSize(keptRestored.bytes)} · for ${RESTORED_KEEP_DAYS} days after their restore${budget ? " · not counted in the budget" : ""}\n`,
+    );
   }
 
   if (dryRun) {
@@ -312,6 +324,26 @@ export async function run(argv) {
     }
   }
 
+  // Read after the scans: a log that was put back while they ran is known too.
+  const restoredList = await readRestored({ prune: !dryRun });
+  for (const problem of restoredList.problems) {
+    process.stderr.write(
+      `restored logs: ${problem}. Logs it names may be ${deleteMode ? "deleted" : "archived again"}; ` +
+        "removing it stops this message.\n",
+    );
+  }
+  const keptRestored = { items: 0, bytes: 0 };
+  for (const scanned of scannedProviders) {
+    const kept = findRestored(scanned.provider, scanned.allCandidates, restoredList.paths);
+    scanned.kept = kept.size;
+    if (kept.size === 0) continue;
+    const isCandidate = (candidate) => !kept.has(candidate);
+    scanned.allCandidates = scanned.allCandidates.filter(isCandidate);
+    scanned.retentionCandidates = scanned.retentionCandidates.filter(isCandidate);
+    keptRestored.items += kept.size;
+    for (const candidate of kept) keptRestored.bytes += candidate.size;
+  }
+
   const allBudgetCandidates = scannedProviders.flatMap(({ provider, allCandidates }) =>
     allCandidates.map((candidate) => ({ provider, candidate })),
   );
@@ -326,7 +358,7 @@ export async function run(argv) {
     cfg.defaults.budgetBytes,
   );
 
-  for (const { provider, days, allCandidates, retentionCandidates } of scannedProviders) {
+  for (const { provider, days, kept, allCandidates, retentionCandidates } of scannedProviders) {
     const candidates = budgetEnabled
       ? allCandidates.filter((candidate) =>
           budgetSelection.selectedKeys.has(budgetCandidateKey(provider, candidate)),
@@ -403,7 +435,7 @@ export async function run(argv) {
       const reportSize = dryRun ? candidateSize : bytesActed;
       const verb = dryRun ? "would" : deleteMode ? "deleted" : "archived";
       writeProgress(
-        `  ${provider.padEnd(14)}  retention=${days}d  candidates=${candidates.length}${budgetExtra > 0 ? `  budget-extra=${budgetExtra}` : ""}  ${verb}=${reportCount}  size=${formatSize(reportSize)}\n`,
+        `  ${provider.padEnd(14)}  retention=${days}d  candidates=${candidates.length}${budgetExtra > 0 ? `  budget-extra=${budgetExtra}` : ""}${kept > 0 ? `  kept-restored=${kept}` : ""}  ${verb}=${reportCount}  size=${formatSize(reportSize)}\n`,
       );
 
       if (reportCount > 0 || reportSize > 0) {
@@ -446,6 +478,7 @@ export async function run(argv) {
           total_bytes: budgetReport.totalBytes,
           after_bytes: budgetReport.afterBytes,
         },
+        kept_restored: keptRestored,
       }) + "\n",
     );
   } else {
@@ -458,6 +491,7 @@ export async function run(argv) {
         maxDeletes,
         capped,
         budget: budgetReport,
+        keptRestored,
         pretty: isPrettyStdout(),
       }),
     );

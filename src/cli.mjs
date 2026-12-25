@@ -46,11 +46,13 @@ Subcommands:
               --delete              the job deletes instead of archiving
               --yes                 skip interactive prompts
   uninstall   Remove the schedule
-              --purge               also remove ~/.ai-log-clean/: config, logs
-                                    and every quarantined file
+              --purge               also remove ~/.ai-log-clean/: config, logs,
+                                    every quarantined file and the list of
+                                    restored logs
   disable     Temporarily stop the schedule (keep config)
   enable      Resume the schedule
-  status      Show schedule registration + last run summary
+  status      Show schedule registration + last run summary, and how many
+              restored logs are kept from cleanup
               --json                output one JSON object
   run         Run cleanup once (this is what the scheduler invokes)
               --dry-run             plan only, no changes
@@ -63,11 +65,14 @@ Subcommands:
   list        Show current size + oldest file per provider
               --json                output one JSON object
   init        Write a config.toml template to ~/.ai-log-clean/
-  doctor      Self-check Node, npx, schedule, config, providers
+  doctor      Self-check Node, npx, schedule, config, restored logs, providers
   quarantine  List or restore archived batches
               list                show quarantine dates / sizes
               prune [--dry-run]   remove expired quarantine batches
               restore <YYYY-MM-DD> [--provider NAME] [--dry-run] [--force]
+                                  put a batch back; run leaves those logs alone
+                                  for 30 days (run --dry-run, status and doctor
+                                  show how many)
 
 Examples:
   npx -y github:ishizakahiroshi/ai-log-clean --dry-run

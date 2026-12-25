@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "e828c45223ab228917b0163879c27d387c91a1a1",
+    "commit": "ebd6104ea8a4d28f52f5c7965b726b69aa90e513",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 95,
-    "analyzed": 67,
+    "discovered": 97,
+    "analyzed": 69,
     "unresolved": 0,
     "unknown": 0,
     "unclaimed": 28,
@@ -640,7 +640,7 @@
       "fields": {
         "summary": {
           "state": "value",
-          "value": "`doctor` subcommand: self-check runtime, scheduler, config, providers."
+          "value": "`doctor` subcommand: self-check runtime, scheduler, config, restored logs, providers."
         },
         "authentication": {
           "state": "not_configured"
@@ -850,7 +850,7 @@
       "fields": {
         "summary": {
           "state": "value",
-          "value": "`status` subcommand: schedule registration + last-run narrative."
+          "value": "`status` subcommand: schedule registration, last-run narrative, restored logs."
         },
         "authentication": {
           "state": "not_configured"
@@ -1654,6 +1654,36 @@
       "unresolved": []
     },
     {
+      "path": "src/utils/restored.mjs",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Logs that `quarantine restore` put back. They keep their old dates, so the"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "tests/antigravity-groups.test.mjs",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -2261,6 +2291,36 @@
         "summary": {
           "state": "value",
           "value": "quarantine restore treats each directory under quarantine/<date>/ as a"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "tests/restored-logs.test.mjs",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Logs put back by `quarantine restore` keep their old dates. The cleanup must"
         },
         "authentication": {
           "state": "not_configured"

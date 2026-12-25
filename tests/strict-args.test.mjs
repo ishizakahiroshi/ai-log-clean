@@ -218,7 +218,7 @@ test("run names a misspelled provider section, which leaves the provider enabled
   assert.match(doctor.out, /Config\s+--\s+ignored line 1: .*line 2: \[providers\.co-pilot\]/);
 });
 
-test("quarantine restore: names an unknown date, and warns that old logs are archived again", () => {
+test("quarantine restore: names an unknown date, and says how to keep old logs longer", () => {
   const h = homeWithOldLogs("restore-home", 1);
   const none = cli(["quarantine", "restore", "2026-07-10"], { home: h });
   assert.equal(none.code, 1);
@@ -235,11 +235,14 @@ test("quarantine restore: names an unknown date, and warns that old logs are arc
   const back = cli(["quarantine", "restore", date], { home: h });
   assert.equal(back.code, 0, back.err);
   assert.equal(existsSync(log), true);
-  assert.match(back.out, /next run may archive them again/);
+  assert.match(back.out, /not cleaned for 30 days .*cleaned like any other log/);
 
   // A job installed with --retention-days ignores [defaults], so raising the
   // value there is not enough and the message has to say so.
   assert.match(back.out, /installed with --retention-days.*re-run install without/);
+  assert.equal(cli(["run", "--provider", "codex", "--retention-days", "60"], { home: h }).code, 0);
+  assert.equal(existsSync(log), true, "kept for 30 days whatever the retention");
+  rmSync(join(h, ".ai-log-clean", "restored"), { recursive: true }); // as after 30 days
   writeFileSync(join(h, ".ai-log-clean", "config.toml"), "[defaults]\nretention_days = 36500\n");
   assert.equal(cli(["run", "--provider", "codex"], { home: h }).code, 0);
   assert.equal(existsSync(log), true, "a job without a pinned value follows config.toml");

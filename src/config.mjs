@@ -40,6 +40,7 @@ export const PROVIDERS = [
 export const CONFIG_DIR = join(homedir(), ".ai-log-clean");
 export const CONFIG_FILE = join(CONFIG_DIR, "config.toml");
 export const QUARANTINE_DIR = join(CONFIG_DIR, "quarantine");
+export const RESTORED_DIR = join(CONFIG_DIR, "restored");
 export const LOG_FILE = join(CONFIG_DIR, "cleanup.log");
 
 export function defaultConfig() {

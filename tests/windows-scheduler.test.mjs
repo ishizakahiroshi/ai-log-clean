@@ -221,9 +221,10 @@ function purgeInChild(t, { taskState }) {
   const local = join(home, "AppData", "Local");
   const installDir = join(local, "ai-log-clean");
   const configDir = join(home, ".ai-log-clean");
-  for (const d of [installDir, configDir]) mkdirSync(d, { recursive: true });
+  for (const d of [installDir, join(configDir, "restored")]) mkdirSync(d, { recursive: true });
   for (const f of ["run.ps1", "run-hidden.vbs", "task.xml"]) writeFileSync(join(installDir, f), "synthetic");
   writeFileSync(join(configDir, "config.toml"), "[defaults]\nretention_days = 60\n");
+  writeFileSync(join(configDir, "restored", "1798200000000-0123abcd.jsonl"), '"synthetic"\n');
   const src = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
   const url = (...p) => JSON.stringify(new URL(`file:///${join(src, ...p).replace(/\\/g, "/").replace(/^\//, "")}`).href);
   const code = taskState === "absent" ? 0 : 1;

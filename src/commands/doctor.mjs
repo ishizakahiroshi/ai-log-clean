@@ -1,4 +1,4 @@
-/** `doctor` subcommand: self-check runtime, scheduler, config, providers. */
+/** `doctor` subcommand: self-check runtime, scheduler, config, restored logs, providers. */
 import { loadConfig, PROVIDERS } from "../config.mjs";
 import { PROVIDER_REGISTRY } from "../providers/index.mjs";
 import { currentScheduler } from "../scheduler/index.mjs";
@@ -7,6 +7,7 @@ import { readLastRun, jobFailedAfterLastRun } from "../utils/last-run.mjs";
 import { readClaudeSettings } from "../providers/claude-code-settings.mjs";
 import { providerPolicy } from "../utils/provider-policy.mjs";
 import { parseOptionsOrReport } from "../utils/errors.mjs";
+import { formatRestoredSummary, restoredSummary } from "../utils/restored.mjs";
 
 const LABEL_WIDTH = 10;
 const INSTALL_HINT = `run: npx -y ${GITHUB_SPEC} install`;
@@ -112,6 +113,17 @@ export function checkJobRetention({ installed = false, jobText = null, configRet
     status: "--",
     detail: `scheduled run pins --retention-days ${pinned}${cfgPart}; re-run install without --retention-days to follow config.toml`,
   };
+}
+
+/**
+ * Logs that `quarantine restore` put back and `run` leaves alone for now.
+ * Returns one informational row, or null when there is nothing to say.
+ *
+ * @param {{ files: number, problems: string[] }} restored
+ */
+export function checkRestored(restored) {
+  const detail = formatRestoredSummary(restored);
+  return detail === null ? null : { id: "restored", label: "Restored", status: "--", detail };
 }
 
 /**
@@ -336,6 +348,9 @@ export async function run(argv) {
     configRetentionDays: cfg?.defaults?.retentionDays ?? null,
   });
   if (jobRetention) results.push(jobRetention);
+
+  const restored = checkRestored(await restoredSummary());
+  if (restored) results.push(restored);
 
   let claudeInfo = null;
   let claudeError = null;

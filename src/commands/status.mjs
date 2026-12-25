@@ -1,4 +1,4 @@
-/** `status` subcommand: schedule registration + last-run narrative. */
+/** `status` subcommand: schedule registration, last-run narrative, restored logs. */
 import { currentScheduler } from "../scheduler/index.mjs";
 import { formatLocalDateTime, formatRelative } from "../utils/output.mjs";
 import {
@@ -9,6 +9,7 @@ import {
   jobFailedAfterLastRun,
 } from "../utils/last-run.mjs";
 import { formatSize } from "../utils/fs.mjs";
+import { formatRestoredSummary, restoredSummary } from "../utils/restored.mjs";
 import { parseOptionsOrReport } from "../utils/errors.mjs";
 
 const LABEL_WIDTH = 10;
@@ -26,6 +27,7 @@ const LABEL_WIDTH = 10;
  *   lastRun?: object|null,
  *   lastRunPath?: string,
  *   history?: object[],
+ *   restored?: { files: number, problems: string[] },
  *   now?: Date|number,
  * }} opts
  * @returns {string[]} lines without trailing empty line
@@ -35,12 +37,14 @@ export function formatStatusLines({
   lastRun = null,
   lastRunPath = defaultLastRunPath(),
   history = [],
+  restored,
   now = new Date(),
 } = {}) {
   const scheduleText = formatSchedule(schedule);
   const nextText = formatWhen(schedule.nextRun, now);
   const lastText = formatWhen(schedule.lastRun, now);
   const resultText = formatResult(lastRun, schedule);
+  const restoredText = formatRestoredSummary(restored);
 
   return [
     line("Schedule", scheduleText),
@@ -49,10 +53,17 @@ export function formatStatusLines({
     line("Result", resultText),
     line("Log", lastRunPath),
     line("History", formatHistory(history)),
+    ...(restoredText ? [line("Restored", restoredText)] : []),
   ];
 }
 
-export function formatStatusJson({ schedule = {}, lastRun = null, lastRunPath, history = [] }) {
+export function formatStatusJson({
+  schedule = {},
+  lastRun = null,
+  lastRunPath,
+  history = [],
+  restored = { files: 0, problems: [] },
+}) {
   return {
     schedule: {
       installed: Boolean(schedule.installed),
@@ -64,6 +75,7 @@ export function formatStatusJson({ schedule = {}, lastRun = null, lastRunPath, h
     last_run: toJsonRunSummary(lastRun),
     last_run_path: lastRunPath,
     history: history.map(toJsonRunSummary),
+    restored,
   };
 }
 
@@ -102,9 +114,10 @@ export async function run(argv) {
   const lastRunPath = defaultLastRunPath();
   const lastRun = await readLastRun({ path: lastRunPath });
   const history = await readHistory();
+  const restored = await restoredSummary();
   if (values.json) {
     process.stdout.write(
-      JSON.stringify(formatStatusJson({ schedule, lastRun, lastRunPath, history })) + "\n",
+      JSON.stringify(formatStatusJson({ schedule, lastRun, lastRunPath, history, restored })) + "\n",
     );
     return 0;
   }
@@ -114,6 +127,7 @@ export async function run(argv) {
     lastRunPath,
     now: new Date(),
     history,
+    restored,
   });
   process.stdout.write(lines.join("\n") + "\n");
   return 0;
