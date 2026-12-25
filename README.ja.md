@@ -35,7 +35,8 @@ npx -y github:ishizakahiroshi/ai-log-clean enable
 # 自己診断（Node / npx / スケジュール / config / providers）
 npx -y github:ishizakahiroshi/ai-log-clean doctor
 
-# 完全に止める（設定・ログも消すなら --purge）
+# 完全に止める（--purge は ~/.ai-log-clean の設定・ログと、
+# quarantine に残っているファイルも全部消す）
 npx -y github:ishizakahiroshi/ai-log-clean uninstall
 npx -y github:ishizakahiroshi/ai-log-clean uninstall --purge
 ```
@@ -83,6 +84,7 @@ provider 単位の有効/無効・retention 上書きは `~/.ai-log-clean/config
 [defaults]
 retention_days = 60
 delete         = false   # 既定はアーカイブ・true または --delete で削除
+# budget_bytes = "2GB"   # 容量の上限（任意・下の説明を参照）
 
 [providers.claude_code]
 enabled = false          # Claude Code 本体の cleanupPeriodDays に任せる
@@ -113,6 +115,10 @@ enabled = true
 ```
 
 `npx -y github:ishizakahiroshi/ai-log-clean init` でこの雛形が `~/.ai-log-clean/config.toml` に書き出されます。
+
+`budget_bytes`（または `run --budget SIZE`）は、有効な provider のログの合計サイズの上限です。retention での掃除のあとも上限を超えていれば、収まるまで、残りのセッションを古い順にアーカイブします（`retention_days` より新しいものも対象になります）。単位は `KB` / `MB` / `GB`。アーカイブしたファイルは quarantine に 30 日残るので、ディスクが空くのはそのあとです（`--delete` ならすぐ空きます）。
+
+`config.toml` に効かないセクションやキー（provider 名の綴り違いなど）があると、`run` と `doctor` がその名前を表示します。
 
 `install --retention-days N` を付けると N が毎日のジョブに固定され、`[defaults] retention_days` より優先されます。付けなければ、毎日のジョブは毎回 `config.toml` を読みます。登録済みのジョブが値を固定していると `doctor` に `Job` の行が出ます。`config.toml` に従わせるには、`--retention-days` を付けずに `install` をやり直してください。
 

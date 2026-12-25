@@ -35,7 +35,8 @@ npx -y github:ishizakahiroshi/ai-log-clean enable
 # Self-check (Node, npx, schedule, config, providers)
 npx -y github:ishizakahiroshi/ai-log-clean doctor
 
-# Remove the schedule and (optionally) the config + logs
+# Remove the schedule and (optionally) ~/.ai-log-clean: config, logs
+# and everything still in quarantine
 npx -y github:ishizakahiroshi/ai-log-clean uninstall
 npx -y github:ishizakahiroshi/ai-log-clean uninstall --purge
 ```
@@ -85,6 +86,7 @@ This tool deletes files for a living, so the default is conservative.
 [defaults]
 retention_days = 60
 delete         = false   # archive by default; set true (or pass --delete) to remove
+# budget_bytes = "2GB"   # optional capacity limit, see below
 
 [providers.claude_code]
 enabled = false          # defer to Claude Code's own cleanupPeriodDays
@@ -115,6 +117,10 @@ enabled = true
 ```
 
 `npx -y github:ishizakahiroshi/ai-log-clean init` writes this template to `~/.ai-log-clean/config.toml`.
+
+`budget_bytes` (or `run --budget SIZE`) limits the total size of the enabled providers' logs. When they are still over the limit after the retention pass, the oldest remaining sessions are archived as well until they fit, even if they are newer than `retention_days`. Units are `KB`, `MB` and `GB`. Archived files stay on disk in quarantine for 30 days, so the space is freed only after that (or at once with `--delete`).
+
+`run` and `doctor` name sections and keys in `config.toml` that have no effect, such as a misspelled provider name.
 
 `install --retention-days N` pins N into the scheduled job, which then overrides `[defaults] retention_days` on every run. Without `--retention-days`, the daily job reads `config.toml` each time. `doctor` shows a `Job` line when the registered job pins a value; re-run `install` without the flag to follow `config.toml` again.
 

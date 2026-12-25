@@ -10,7 +10,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import * as windows from "../src/scheduler/windows.mjs";
 
 // Synthetic install location with a non-ASCII user name.
@@ -129,4 +132,134 @@ test("windows uninstall: other non-zero exit with the task still registered is a
     "/Query": { code: 0 },
   });
   await assert.rejects(() => windows.uninstall(), /synthetic failure/);
+});
+
+// What schtasks prints on a Japanese Windows once its console code page has
+// been read as UTF-8: no label or weekday survives.
+const GARBLED_LIST =
+  "\uFFFD^\uFFFDX\uFFFDN\uFFFD\uFFFD: \\\\ai-log-clean\r\n\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD: \uFFFD\uFFFD\uFFFD\uFFFD\r\nLast Run Time: 2026/12/22 \uFFFD\uFFFD 12:00:05\r\n";
+
+test("windows status: does not depend on the Windows display language", async (t) => {
+  t.mock.method(windows.deps, "runCommand", async (cmd) =>
+    /powershell/i.test(cmd)
+      ? {
+          code: 0,
+          stdout: '{"enabled":false,"next":"2026-12-24T03:00:00Z","last":"2026-12-23T03:00:05Z","result":1}\r\n',
+          stderr: "",
+        }
+      : { code: 0, stdout: GARBLED_LIST, stderr: "" },
+  );
+  const s = await windows.status();
+  assert.equal(s.installed, true);
+  assert.equal(s.enabled, false);
+  assert.equal(s.nextRun?.toISOString(), "2026-12-24T03:00:00.000Z");
+  assert.equal(s.lastRun?.toISOString(), "2026-12-23T03:00:05.000Z");
+  assert.equal(s.lastExitCode, 1);
+});
+
+test("windows status: never-ran task and unavailable cmdlets", async (t) => {
+  const fake = t.mock.method(windows.deps, "runCommand", async (cmd) =>
+    /powershell/i.test(cmd)
+      ? { code: 0, stdout: '{"enabled":true,"next":"","last":"1999-11-30T00:00:00Z","result":267011}', stderr: "" }
+      : { code: 0, stdout: "", stderr: "" },
+  );
+  assert.deepEqual(await windows.status(), {
+    installed: true,
+    enabled: true,
+    nextRun: null,
+    lastRun: null,
+    lastExitCode: null,
+  });
+  fake.mock.mockImplementation(async (cmd) =>
+    /powershell/i.test(cmd)
+      ? { code: 1, stdout: "", stderr: "synthetic policy block" }
+      : { code: 0, stdout: "Scheduled Task State: Disabled\r\nLast Result: 1\r\n", stderr: "" },
+  );
+  const s = await windows.status();
+  assert.equal(s.enabled, false);
+  assert.equal(s.lastExitCode, 1);
+});
+
+// Get-ScheduledTaskInfo returns the result as an unsigned number, schtasks
+// prints the same bits signed. Node and npm exit codes such as -4058 (ENOENT)
+// must read the same from both.
+test("windows status: a negative exit code keeps its sign", async (t) => {
+  let cmdlets = true;
+  t.mock.method(windows.deps, "runCommand", async (cmd) => {
+    if (!/powershell/i.test(cmd)) return { code: 0, stdout: "Last Result: -4058\r\n", stderr: "" };
+    return cmdlets
+      ? {
+          code: 0,
+          stdout: '{"enabled":true,"next":"","last":"2026-12-23T03:00:05Z","result":4294963238}',
+          stderr: "",
+        }
+      : { code: 1, stdout: "", stderr: "synthetic policy block" };
+  });
+  assert.equal((await windows.status()).lastExitCode, -4058);
+  cmdlets = false;
+  assert.equal((await windows.status()).lastExitCode, -4058);
+});
+
+for (const verb of ["disable", "enable"]) {
+  test(`windows ${verb}: says to run install when no task is registered`, async (t) => {
+    recordSchtasks(t, {
+      "/Change": { code: 1, stderr: "\uFFFD\uFFFD\uFFFD" },
+      "/Query": { code: 1, stderr: "\uFFFD\uFFFD\uFFFD" },
+    });
+    await assert.rejects(() => windows[verb](), /no scheduled task named ai-log-clean is registered; run install first/);
+  });
+}
+
+/**
+ * `uninstall --purge` in a child process: the config directory is fixed when
+ * the modules load, so home and LOCALAPPDATA must point into a temp folder
+ * before that. schtasks / launchctl / systemctl are replaced.
+ */
+function purgeInChild(t, { taskState }) {
+  const home = mkdtempSync(join(tmpdir(), "alc-purge-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const local = join(home, "AppData", "Local");
+  const installDir = join(local, "ai-log-clean");
+  const configDir = join(home, ".ai-log-clean");
+  for (const d of [installDir, configDir]) mkdirSync(d, { recursive: true });
+  for (const f of ["run.ps1", "run-hidden.vbs", "task.xml"]) writeFileSync(join(installDir, f), "synthetic");
+  writeFileSync(join(configDir, "config.toml"), "[defaults]\nretention_days = 60\n");
+  const src = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
+  const url = (...p) => JSON.stringify(new URL(`file:///${join(src, ...p).replace(/\\/g, "/").replace(/^\//, "")}`).href);
+  const code = taskState === "absent" ? 0 : 1;
+  const harness = `
+    for (const os of ["windows", "macos", "linux"]) {
+      const { deps } = await import(${url("scheduler", "X.mjs")}.replace("X.mjs", os + ".mjs"));
+      deps.runCommand = async () => ({ code: ${code}, stdout: "", stderr: "synthetic refusal" });
+      deps.taskFileState = async () => ${JSON.stringify(taskState)};
+    }
+    const { run } = await import(${url("commands", "uninstall.mjs")});
+    process.exitCode = await run(["--purge"]);
+  `;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", harness], {
+    encoding: "utf8",
+    timeout: 60_000,
+    env: { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: local, APPDATA: join(home, "AppData", "Roaming") },
+  });
+  return { r, installDir, configDir };
+}
+
+test("uninstall --purge removes the config and, on Windows, the installed scripts", (t) => {
+  const { r, installDir, configDir } = purgeInChild(t, { taskState: "absent" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(existsSync(configDir), false);
+  if (process.platform === "win32") assert.equal(existsSync(installDir), false);
+});
+
+test("windows uninstall --purge: exits 1 while the task may still be registered", (t) => {
+  if (process.platform !== "win32") {
+    t.skip("only the Windows backend can tell");
+    return;
+  }
+  const { r, installDir, configDir } = purgeInChild(t, { taskState: "present" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /synthetic refusal/);
+  assert.match(r.stderr, /may still be registered/);
+  assert.equal(existsSync(configDir), false, "the config is still purged as asked");
+  assert.equal(existsSync(join(installDir, "run.ps1")), true, "the scripts of a live task stay");
 });

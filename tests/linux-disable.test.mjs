@@ -7,10 +7,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as linux from "../src/scheduler/linux.mjs";
+import * as macos from "../src/scheduler/macos.mjs";
 
 function recordSystemctl(t, answers = {}) {
   const calls = [];
@@ -78,4 +79,72 @@ test("linux status: enable mark present → enabled", async (t) => {
   });
   const s = await linux.status();
   assert.equal(s.enabled, true);
+});
+
+test("linux status: Next / Last are read from systemctl's local wall-clock form", async (t) => {
+  await withFakeHome(t);
+  recordSystemctl(t, {
+    show: {
+      stdout:
+        "NextElapseUSecRealtime=Thu 2026-12-24 12:00:00 JST\nLastTriggerUSec=Wed 2026-12-23 12:00:07 +08\nActiveState=active\n",
+    },
+  });
+  const s = await linux.status();
+  assert.equal(s.nextRun?.getTime(), new Date(2026, 11, 24, 12, 0, 0).getTime());
+  assert.equal(s.lastRun?.getTime(), new Date(2026, 11, 23, 12, 0, 7).getTime());
+});
+
+test("linux install without systemd: says what to do and leaves no unit files", async (t) => {
+  const home = await withFakeHome(t);
+  t.mock.method(linux.deps, "runCommand", async () => {
+    throw Object.assign(new Error("spawn systemctl ENOENT"), { code: "ENOENT" });
+  });
+  await assert.rejects(() => linux.install({ at: "12:00" }), /systemctl not found.*cron/s);
+  assert.deepEqual(await readdir(join(home, ".config", "systemd", "user")), []);
+  assert.deepEqual(await linux.status(), { installed: false, enabled: false });
+});
+
+/**
+ * Minimal launchd model: `disable` marks only, `bootout` unloads, `bootstrap`
+ * loads unless marked disabled, `print` succeeds while loaded.
+ */
+async function fakeLaunchd(t, { loaded = true, marked = false } = {}) {
+  const home = await withFakeHome(t);
+  await mkdir(join(home, "Library", "LaunchAgents"), { recursive: true });
+  await writeFile(join(home, "Library", "LaunchAgents", `${macos.LABEL}.plist`), "<plist/>");
+  const state = { loaded, marked };
+  t.mock.method(macos.deps, "runCommand", async (cmd, args) => {
+    assert.equal(cmd, "launchctl");
+    const reply = (code, stdout = "") => ({ code, stdout, stderr: code === 0 ? "" : `synthetic ${args[0]} failure` });
+    switch (args[0]) {
+      case "disable": state.marked = true; return reply(0);
+      case "enable": state.marked = false; return reply(0);
+      case "bootout": { const was = state.loaded; state.loaded = false; return reply(was ? 0 : 3); }
+      case "bootstrap": if (state.marked) return reply(5); state.loaded = true; return reply(0);
+      case "print": return reply(state.loaded ? 0 : 113, "state = not running\nruns = 0\n");
+      case "print-disabled": return reply(0, `disabled services = {\n\t"${macos.LABEL}" => ${state.marked ? "disabled" : "enabled"}\n}\n`);
+      default: return reply(1);
+    }
+  });
+  return state;
+}
+
+test("macos disable: unloads the job as well, so today's run does not fire", async (t) => {
+  const state = await fakeLaunchd(t);
+  assert.equal((await macos.status()).enabled, true);
+  await macos.disable();
+  assert.deepEqual(state, { loaded: false, marked: true });
+  assert.equal((await macos.status()).enabled, false);
+});
+
+test("macos enable: loads the job again after disable", async (t) => {
+  const state = await fakeLaunchd(t, { loaded: false, marked: true });
+  await macos.enable();
+  assert.deepEqual(state, { loaded: true, marked: false });
+  assert.equal((await macos.status()).enabled, true);
+});
+
+test("macos status: a job that is loaded but marked disabled is not 'enabled'", async (t) => {
+  await fakeLaunchd(t, { loaded: true, marked: true });
+  assert.equal((await macos.status()).enabled, false);
 });

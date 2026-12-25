@@ -1,5 +1,4 @@
 /** `status` subcommand: schedule registration + last-run narrative. */
-import { parseArgs } from "node:util";
 import { currentScheduler } from "../scheduler/index.mjs";
 import { formatLocalDateTime, formatRelative } from "../utils/output.mjs";
 import {
@@ -10,6 +9,7 @@ import {
   jobFailedAfterLastRun,
 } from "../utils/last-run.mjs";
 import { formatSize } from "../utils/fs.mjs";
+import { parseOptionsOrReport } from "../utils/errors.mjs";
 
 const LABEL_WIDTH = 10;
 
@@ -96,12 +96,8 @@ function toJsonRunSummary(summary) {
 }
 
 export async function run(argv) {
-  const { values } = parseArgs({
-    args: argv,
-    options: { json: { type: "boolean", default: false } },
-    strict: false,
-    allowPositionals: false,
-  });
+  const values = parseOptionsOrReport(argv, { json: { type: "boolean", default: false } });
+  if (values === null) return 2;
   const schedule = await currentScheduler().status();
   const lastRunPath = defaultLastRunPath();
   const lastRun = await readLastRun({ path: lastRunPath });

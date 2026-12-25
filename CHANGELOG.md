@@ -95,6 +95,63 @@ versions.
   be cut down to its leading digits (7, 7, 1) and the pass ran with that
   number; it now stops with exit 2 and names the value before any log is
   touched. Values too large to hold exactly are rejected the same way.
+- macOS and Linux: commands started through `npx` / `bunx` run again. Those
+  runners start the CLI through a symlink in `node_modules/.bin`, which the
+  entry-point check did not recognize, so every command (including the
+  scheduled job) printed nothing, cleaned nothing and exited 0.
+- `ai-log-clean --dry-run` (no subcommand) reports an invalid `config.toml` as
+  one line like `run` does, instead of a stack trace, and an unknown
+  subcommand is named in the error.
+- The scheduled job finds `node` when it is not on the system-wide `PATH`
+  (Homebrew, nvm, fnm, Volta and similar): `install` now writes the `node` and
+  `npx` directories into the job. launchd and systemd do not read the shell
+  profile, so such a job used to stop with `node` not found every day. With
+  Homebrew the job also keeps working after `brew upgrade` removes the old
+  Node.js version directory. Re-run `install` to update an existing job.
+- macOS: `disable` stops the job right away. It used to only mark the job so
+  that it would not load at the next login; until then the daily run still
+  fired and `status` / `doctor` kept saying `enabled`. `enable` loads the job
+  back without a new login. If you ran `disable` with an earlier version, run
+  `disable` once more.
+- Linux: `status` shows the Next / Last times when the system time zone is one
+  JavaScript cannot parse by name (JST, CET and most others). They were blank,
+  and a scheduled job that failed before the cleanup went unreported.
+- Linux without systemd: `install` says so and suggests cron, instead of
+  `spawn systemctl ENOENT`, and leaves no unit files behind.
+- Windows: `status` and `doctor` no longer depend on the Windows display
+  language and region. On a Japanese date format, for example, Next / Last
+  were blank, a disabled job could be shown as `enabled`, and a scheduled job
+  that failed before the cleanup went unreported.
+- Windows: `disable` / `enable` without a registered job say to run `install`
+  first instead of repeating a possibly unreadable `schtasks` message.
+- `status` (Result) and `doctor` (Last exit) also say that the scheduled job
+  failed before the cleanup when no run has ever finished, for example when
+  the job has been failing since `install`.
+- Archiving to a quarantine on another drive: when the copy fails (disk full,
+  for example) the partial copy is removed, so it can no longer be restored in
+  place of the full log, and a log file that is still open no longer leaves
+  another copy in quarantine every day. Modification times are kept.
+- Archiving to a quarantine on another drive: two runs at the same time no
+  longer remove each other's copy of a log.
+- Archiving to a quarantine on another drive: when the run is stopped in the
+  middle of a copy (shutdown, for example), `quarantine list` and `restore` no
+  longer show or restore the partial copy. The full log is still in its place,
+  and the partial copy is removed with its batch after 30 days.
+- `disable`, `enable`, `init`, `doctor`, `status` and `list` reject unknown
+  flags with exit 2 as well: `disable --dry-run` used to pause the job for
+  real. `quarantine restore` / `prune` reject extra arguments instead of
+  ignoring a second date.
+- `uninstall --purge` exits 1 and says that the daily job may still be
+  registered when it could not be removed; it used to exit 0. On Windows it
+  also removes the scripts that `install` put in `%LOCALAPPDATA%\ai-log-clean`.
+- `quarantine restore` says when there is no batch for the given date, and
+  after a restore that the logs keep their old dates and may be archived again
+  by the next run.
+- `run --dry-run --max-deletes N` reports `capped` when all providers together
+  exceed N, like the real run; it used to compare each provider on its own.
+- `run` and `doctor` name the sections and keys in `config.toml` that have no
+  effect. A misspelled `[providers.cursor-agent]`, for example, left that
+  provider enabled without a hint.
 
 ### Added (earlier scaffolding)
 - Initial project scaffolding (CLAUDE.md, AGENTS.md, LICENSE, README, package.json, src/ skeleton).

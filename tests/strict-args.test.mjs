@@ -10,7 +10,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,17 +25,17 @@ const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "cli.mjs"
 const home = mkdtempSync(join(tmpdir(), "alc-strict-args-"));
 test.after(() => rmSync(home, { recursive: true, force: true }));
 
-function cli(args) {
-  const r = spawnSync(process.execPath, [CLI, ...args], {
+function cli(args, { entry = CLI, home: cliHome = home } = {}) {
+  const r = spawnSync(process.execPath, [entry, ...args], {
     encoding: "utf8",
     timeout: 60_000,
     env: {
       ...process.env,
-      HOME: home,
-      USERPROFILE: home,
-      APPDATA: join(home, "AppData", "Roaming"),
-      LOCALAPPDATA: join(home, "AppData", "Local"),
-      XDG_DATA_HOME: join(home, ".local", "share"),
+      HOME: cliHome,
+      USERPROFILE: cliHome,
+      APPDATA: join(cliHome, "AppData", "Roaming"),
+      LOCALAPPDATA: join(cliHome, "AppData", "Local"),
+      XDG_DATA_HOME: join(cliHome, ".local", "share"),
       NO_COLOR: "1",
     },
   });
@@ -84,9 +84,165 @@ for (const args of [
   ["quarantine", "prune", "--dryrun"],
   ["quarantine", "restore", "2026-07-10", "--dryrun"],
   ["quarantine", "restore", "2026-07-10", "--force=false"],
+  ["quarantine", "restore", "2026-07-10", "2026-07-11"],
+  ["quarantine", "prune", "2026-07-10"],
+  ["list", "--jsn"],
+  ["list", "--json=false"],
+  ["status", "--jsn"],
+  ["doctor", "--fix"],
+  ["init", "--force"],
 ]) {
   test(`${args.join(" ")} is rejected with exit 2`, () => {
     const r = cli(args);
     assert.equal(r.code, 2, `stdout was:\n${r.out}`);
   });
 }
+
+// `npx` and `bunx` start `node_modules/.bin/ai-log-clean`, which is a symlink
+// to src/cli.mjs on macOS and Linux, so `process.argv[1]` is not the real path
+// of the module there.
+test("the CLI runs when started through a linked directory", () => {
+  const linked = join(home, "linked-src");
+  symlinkSync(dirname(CLI), linked, process.platform === "win32" ? "junction" : "dir");
+  const r = cli(["--help"], { entry: join(linked, "cli.mjs") });
+  assert.equal(r.code, 0);
+  assert.match(r.out, /Usage:/);
+});
+
+test("the CLI runs when started through a symlinked bin file (npx on macOS / Linux)", (t) => {
+  const bin = join(home, "ai-log-clean");
+  try {
+    symlinkSync(CLI, bin, "file");
+  } catch (err) {
+    if (process.platform === "win32" && err.code === "EPERM") {
+      t.skip("creating a file symlink needs a privilege on this Windows");
+      return;
+    }
+    throw err;
+  }
+  const help = cli(["--help"], { entry: bin });
+  assert.equal(help.code, 0);
+  assert.match(help.out, /Usage:/);
+  const dry = cli(["--dry-run"], { entry: bin });
+  assert.equal(dry.code, 0);
+  assert.match(dry.out, /No files touched/);
+});
+
+test("importing cli.mjs does not run the CLI", () => {
+  const importer = join(home, "importer.mjs");
+  writeFileSync(importer, `await import(${JSON.stringify(new URL("../src/cli.mjs", import.meta.url).href)});\n`);
+  const r = cli(["--help"], { entry: importer });
+  assert.equal(r.code, 0);
+  assert.equal(r.out, "");
+});
+
+test("the run shorthand reports a bad config.toml as one line, not a stack trace", () => {
+  const badHome = join(home, "bad-config-home");
+  mkdirSync(join(badHome, ".ai-log-clean"), { recursive: true });
+  writeFileSync(join(badHome, ".ai-log-clean", "config.toml"), "[defaults]\nretention_days = abc\n");
+  const r = cli(["--dry-run"], { home: badHome });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /^ai-log-clean run failed: invalid config\.toml .*line 2/);
+  assert.doesNotMatch(r.err, /\n\s+at /);
+});
+
+test("an unknown subcommand is named", () => {
+  const r = cli(["quarantin", "list"]);
+  assert.equal(r.code, 2);
+  assert.match(r.err, /unknown subcommand: "quarantin"/);
+  assert.equal(r.out, "");
+});
+
+// Not through the CLI: a regression would pause the real scheduled job.
+for (const name of ["disable", "enable"]) {
+  test(`${name} --dry-run is refused before the scheduler is asked`, async (t) => {
+    const calls = [];
+    for (const os of ["windows", "macos", "linux"]) {
+      const { deps } = await import(`../src/scheduler/${os}.mjs`);
+      t.mock.method(deps, "runCommand", async (cmd) => {
+        calls.push(cmd);
+        return { code: 0, stdout: "", stderr: "" };
+      });
+    }
+    let err = "";
+    t.mock.method(process.stderr, "write", (s) => {
+      err += s;
+      return true;
+    });
+    const { run } = await import(`../src/commands/${name}.mjs`);
+    const code = await run(["--dry-run"]);
+    t.mock.restoreAll();
+    assert.equal(code, 2);
+    assert.match(err, /--dry-run/);
+    assert.deepEqual(calls, []);
+  });
+}
+
+/** A synthetic home with `count` 90-day-old logs for codex and for copilot. */
+function homeWithOldLogs(name, count) {
+  const h = join(home, name);
+  const old = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+  for (const [dir, prefix, ext] of [
+    [join(h, ".codex", "sessions"), "rollout-", ".jsonl"],
+    [join(h, ".copilot", "logs"), "process-", ".log"],
+  ]) {
+    mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < count; i++) {
+      writeFileSync(join(dir, `${prefix}${i}${ext}`), "synthetic");
+      utimesSync(join(dir, `${prefix}${i}${ext}`), old, old);
+    }
+  }
+  return h;
+}
+
+test("run --dry-run --max-deletes: the cap spans all providers", () => {
+  const h = homeWithOldLogs("cap-home", 2);
+  const capped = (n) => JSON.parse(cli(["--dry-run", "--json", "--max-deletes", n], { home: h }).out).totals;
+  assert.deepEqual(capped("3"), { files: 4, bytes: 36, capped: true });
+  assert.deepEqual(capped("4"), { files: 4, bytes: 36, capped: false });
+});
+
+test("run names a misspelled provider section, which leaves the provider enabled", () => {
+  const h = homeWithOldLogs("typo-home", 1);
+  mkdirSync(join(h, ".ai-log-clean"));
+  writeFileSync(
+    join(h, ".ai-log-clean", "config.toml"),
+    "retention_days = 365\n[providers.co-pilot]\nenabled = false\n[providers.codex]\nretention = 365\n",
+  );
+  const r = cli(["--dry-run"], { home: h });
+  assert.equal(r.code, 0);
+  assert.match(r.err, /config\.toml: ignored line 1: retention_days \(not under a \[section\]\)/);
+  assert.match(r.err, /config\.toml: ignored line 2: \[providers\.co-pilot\]/);
+  assert.match(r.err, /config\.toml: ignored line 5: retention in \[providers\.codex\]/);
+  const doctor = cli(["doctor"], { home: h });
+  assert.match(doctor.out, /Config\s+--\s+ignored line 1: .*line 2: \[providers\.co-pilot\]/);
+});
+
+test("quarantine restore: names an unknown date, and warns that old logs are archived again", () => {
+  const h = homeWithOldLogs("restore-home", 1);
+  const none = cli(["quarantine", "restore", "2026-07-10"], { home: h });
+  assert.equal(none.code, 1);
+  assert.match(none.err, /no quarantine batch for 2026-07-10; .*quarantine list/);
+
+  const log = join(h, ".codex", "sessions", "rollout-0.jsonl");
+  assert.equal(cli(["run", "--provider", "codex"], { home: h }).code, 0);
+  assert.equal(existsSync(log), false);
+  const date = cli(["quarantine", "list"], { home: h }).out.slice(0, 10);
+  const plan = cli(["quarantine", "restore", date, "--dry-run"], { home: h });
+  assert.equal(plan.code, 0, plan.err);
+  assert.match(plan.out, /^Would restore 1 file/);
+  assert.doesNotMatch(plan.out, /Restored logs/, "a dry run restored nothing");
+  const back = cli(["quarantine", "restore", date], { home: h });
+  assert.equal(back.code, 0, back.err);
+  assert.equal(existsSync(log), true);
+  assert.match(back.out, /next run may archive them again/);
+
+  // A job installed with --retention-days ignores [defaults], so raising the
+  // value there is not enough and the message has to say so.
+  assert.match(back.out, /installed with --retention-days.*re-run install without/);
+  writeFileSync(join(h, ".ai-log-clean", "config.toml"), "[defaults]\nretention_days = 36500\n");
+  assert.equal(cli(["run", "--provider", "codex"], { home: h }).code, 0);
+  assert.equal(existsSync(log), true, "a job without a pinned value follows config.toml");
+  assert.equal(cli(["run", "--provider", "codex", "--retention-days", "60"], { home: h }).code, 0);
+  assert.equal(existsSync(log), false, "a pinned value wins over config.toml");
+});

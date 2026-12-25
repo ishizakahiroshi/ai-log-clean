@@ -16,6 +16,7 @@ import { join, relative, dirname, basename, isAbsolute } from "node:path";
 
 import { QUARANTINE_DIR, PROVIDERS } from "../config.mjs";
 import {
+  PARTIAL_PREFIX,
   walkFiles,
   formatSize,
   assertNoLinksBelowRoot,
@@ -127,7 +128,7 @@ export async function summarizeDateBatch(dateDir) {
   }
 
   for (const e of entries) {
-    if (!e.isDirectory()) continue;
+    if (!e.isDirectory() || e.name.startsWith(PARTIAL_PREFIX)) continue;
     providers.push(e.name);
     const providerDir = join(dateDir, e.name);
     for await (const f of walkFiles(providerDir)) {
@@ -224,7 +225,12 @@ async function moveBackPrepared(source, dest, sourceRoot, force) {
       const stagingDir = await mkdtemp(join(dirname(dest), ".alc-restore-"));
       const staged = join(stagingDir, "payload");
       try {
-        await cp(source, staged, { recursive: true, force: false, errorOnExist: true });
+        await cp(source, staged, {
+          recursive: true,
+          force: false,
+          errorOnExist: true,
+          preserveTimestamps: true,
+        });
         await assertNoLinksBelowRoot(dest, sourceRoot);
         await installRestoredPath(staged, dest, force);
         await rm(source, { recursive: true, force: true });
@@ -422,7 +428,7 @@ export async function restoreFromQuarantine(opts) {
   };
 
   for (const e of entries) {
-    if (!e.isDirectory()) continue;
+    if (!e.isDirectory() || e.name.startsWith(PARTIAL_PREFIX)) continue;
     const provider = e.name;
     if (onlyProvider && provider !== onlyProvider) continue;
 
@@ -551,6 +557,12 @@ export async function run(argv) {
   }
 
   const action = positionals[0] ?? "list";
+  // `restore` takes one date; a second one would otherwise be dropped silently.
+  const extra = positionals[action === "restore" ? 2 : 1];
+  if (["list", "prune", "restore"].includes(action) && extra !== undefined) {
+    process.stderr.write(`unexpected argument: ${JSON.stringify(extra)}\n${USAGE}`);
+    return 2;
+  }
 
   if (action === "list") {
     const batches = await listQuarantineBatches({ quarantineRoot: QUARANTINE_DIR });
@@ -587,6 +599,13 @@ export async function run(argv) {
       return 2;
     }
 
+    if (!existsSync(join(QUARANTINE_DIR, date))) {
+      process.stderr.write(
+        `no quarantine batch for ${date}; 'ai-log-clean quarantine list' shows the dates that can be restored\n`,
+      );
+      return 1;
+    }
+
     const dryRun = Boolean(values["dry-run"]);
     let result;
     try {
@@ -603,6 +622,14 @@ export async function run(argv) {
     }
 
     process.stdout.write(formatRestoreReport(result));
+    if (!dryRun && result.restored > 0) {
+      process.stdout.write(
+        "Restored logs keep their old dates, so the next run may archive them again. " +
+          "To keep them, run 'ai-log-clean disable' or raise retention_days in ~/.ai-log-clean/config.toml. " +
+          "If the job was installed with --retention-days, that number overrides [defaults]: " +
+          "also re-run install without it.\n",
+      );
+    }
 
     // Exit: ≥1 successful (or planned) restore → 0; none / all skip → 1
     if (result.restored >= 1) return 0;

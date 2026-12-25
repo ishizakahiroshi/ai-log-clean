@@ -1,8 +1,8 @@
 /** `list` subcommand: show current size + oldest/newest entry per provider. */
-import { parseArgs } from "node:util";
 import { loadConfig, PROVIDERS } from "../config.mjs";
 import { PROVIDER_REGISTRY } from "../providers/index.mjs";
 import { formatSize } from "../utils/fs.mjs";
+import { parseOptionsOrReport } from "../utils/errors.mjs";
 import { isPrettyStdout, formatBar, paint, ANSI } from "../utils/output.mjs";
 import { readClaudeSettings } from "../providers/claude-code-settings.mjs";
 import { providerPolicy, formatProviderPolicyNote } from "../utils/provider-policy.mjs";
@@ -134,12 +134,8 @@ export function formatListJson(rows, retentionDays, now = new Date()) {
 }
 
 export async function run(argv) {
-  const { values } = parseArgs({
-    args: argv,
-    options: { json: { type: "boolean", default: false } },
-    strict: false,
-    allowPositionals: false,
-  });
+  const values = parseOptionsOrReport(argv, { json: { type: "boolean", default: false } });
+  if (values === null) return 2;
   const cfg = await loadConfig();
   let claudeSettings = null;
   try {

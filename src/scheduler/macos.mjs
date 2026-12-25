@@ -24,6 +24,9 @@ import {
 
 export const LABEL = `com.${TASK_LABEL}`;
 
+/** Indirection so tests can stand in for `launchctl` without a real launchd. */
+export const deps = { runCommand };
+
 function plistPath() {
   return join(homedir(), "Library", "LaunchAgents", `${LABEL}.plist`);
 }
@@ -55,13 +58,13 @@ export async function install(opts) {
   const path = plistPath();
 
   // bootout first for idempotent re-install (ignore failure if not loaded)
-  await runCommand("launchctl", ["bootout", serviceTarget()]).catch(() => {});
+  await deps.runCommand("launchctl", ["bootout", serviceTarget()]).catch(() => {});
   await writeFile(path, plist, { encoding: "utf8", mode: 0o644 });
 
-  const boot = await runCommand("launchctl", ["bootstrap", guiDomain(), path]);
+  const boot = await deps.runCommand("launchctl", ["bootstrap", guiDomain(), path]);
   if (boot.code !== 0) {
     // Older macOS fallback: load -w
-    const load = await runCommand("launchctl", ["load", "-w", path]);
+    const load = await deps.runCommand("launchctl", ["load", "-w", path]);
     if (load.code !== 0) {
       throw new Error(
         `launchctl bootstrap/load failed: ${(boot.stderr || boot.stdout || load.stderr || load.stdout).trim()}`,
@@ -69,45 +72,77 @@ export async function install(opts) {
     }
   }
   // Ensure enabled
-  await runCommand("launchctl", ["enable", serviceTarget()]).catch(() => {});
+  await deps.runCommand("launchctl", ["enable", serviceTarget()]).catch(() => {});
 }
 
 export async function uninstall() {
-  await runCommand("launchctl", ["bootout", serviceTarget()]).catch(() => {});
-  await runCommand("launchctl", ["unload", "-w", plistPath()]).catch(() => {});
+  await deps.runCommand("launchctl", ["bootout", serviceTarget()]).catch(() => {});
+  await deps.runCommand("launchctl", ["unload", "-w", plistPath()]).catch(() => {});
   const path = plistPath();
   if (existsSync(path)) {
     await rm(path, { force: true });
   }
 }
 
+/** True when the job is loaded in this login session (it will fire at --at). */
+async function isLoaded() {
+  return (await deps.runCommand("launchctl", ["print", serviceTarget()])).code === 0;
+}
+
+function requirePlist() {
+  const path = plistPath();
+  if (!existsSync(path)) {
+    throw new Error(`LaunchAgent plist missing at ${path}; run install first`);
+  }
+  return path;
+}
+
+// `launchctl disable` only stops the job from being loaded again; a job that
+// is already loaded keeps firing until logout. So disable also unloads it, and
+// enable has to load it back.
 export async function disable() {
-  const r = await runCommand("launchctl", ["disable", serviceTarget()]);
+  const path = requirePlist();
+  const r = await deps.runCommand("launchctl", ["disable", serviceTarget()]);
   if (r.code !== 0) {
-    // fallback: unload without deleting plist
-    const u = await runCommand("launchctl", ["unload", plistPath()]);
+    // Older macOS fallback: unload -w records the disabled mark as well
+    const u = await deps.runCommand("launchctl", ["unload", "-w", path]);
     if (u.code !== 0) {
       throw new Error(
         `launchctl disable failed: ${(r.stderr || r.stdout || u.stderr || "").trim()}`,
       );
     }
+    return;
+  }
+  const out = await deps.runCommand("launchctl", ["bootout", serviceTarget()]);
+  if (out.code !== 0 && (await isLoaded())) {
+    throw new Error(
+      `launchctl bootout failed, the job still runs until you log out: ${(out.stderr || out.stdout).trim()}`,
+    );
   }
 }
 
 export async function enable() {
-  const r = await runCommand("launchctl", ["enable", serviceTarget()]);
-  if (r.code !== 0) {
-    const path = plistPath();
-    if (!existsSync(path)) {
-      throw new Error(`LaunchAgent plist missing at ${path}; run install first`);
-    }
-    const load = await runCommand("launchctl", ["load", "-w", path]);
-    if (load.code !== 0) {
-      throw new Error(
-        `launchctl enable/load failed: ${(r.stderr || load.stderr || "").trim()}`,
-      );
-    }
+  const path = requirePlist();
+  const r = await deps.runCommand("launchctl", ["enable", serviceTarget()]);
+  if (r.code === 0) {
+    if (await isLoaded()) return;
+    const boot = await deps.runCommand("launchctl", ["bootstrap", guiDomain(), path]);
+    if (boot.code === 0) return;
   }
+  const load = await deps.runCommand("launchctl", ["load", "-w", path]);
+  if (load.code !== 0) {
+    throw new Error(
+      `launchctl enable/load failed: ${(r.stderr || load.stderr || "").trim()}`,
+    );
+  }
+}
+
+/** True when `launchctl print-disabled` lists the job as disabled. */
+async function isMarkedDisabled() {
+  const r = await deps.runCommand("launchctl", ["print-disabled", guiDomain()]);
+  // `"com.ai-log-clean" => disabled` (older macOS prints `=> true`)
+  const m = (r.stdout || "").match(/"com\.ai-log-clean"\s*=>\s*(\w+)/);
+  return m !== null && /^(disabled|true)$/.test(m[1]);
 }
 
 export async function status() {
@@ -117,17 +152,13 @@ export async function status() {
     return { installed: false, enabled: false };
   }
 
-  const print = await runCommand("launchctl", ["print", serviceTarget()]);
+  const print = await deps.runCommand("launchctl", ["print", serviceTarget()]);
   if (print.code !== 0) {
     // plist exists but not loaded → installed but disabled
     return { installed: true, enabled: false };
   }
 
   const text = print.stdout || "";
-  // "state = running|active|..." / "runs = N"
-  const enabled = !/state\s*=\s*not running/i.test(text) || /path\s*=/.test(text);
-  // Better: if print succeeds the job is registered in the domain
-  const disabled = /disabled\s*=\s*1|runs\s*=\s*0[\s\S]*state\s*=\s*not running/i.test(text);
 
   // last exit status: "last exit code = 0" (varies by OS version)
   let lastExitCode = null;
@@ -142,7 +173,8 @@ export async function status() {
 
   return {
     installed: true,
-    enabled: !disabled,
+    // Loaded is not enough: a job marked disabled is gone after the next login.
+    enabled: !(await isMarkedDisabled()),
     nextRun,
     lastRun: null,
     lastExitCode,

@@ -15,7 +15,7 @@
  * No elevation. Interactive user task — runs under the current user.
  */
 
-import { mkdir, writeFile, copyFile, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, writeFile, copyFile, readFile, rm, rmdir, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -233,6 +233,32 @@ export async function uninstall() {
   }
 }
 
+/** `uninstall --purge`: remove the files install put under %LOCALAPPDATA%. */
+export async function purgeFiles() {
+  const { dir, vbs, ps1, xml } = installPaths();
+  for (const file of [vbs, ps1, xml]) await rm(file, { force: true });
+  try {
+    await rmdir(dir);
+  } catch {
+    // absent, or holds something install did not write
+  }
+}
+
+/**
+ * schtasks prints its reason in the console code page, which is unreadable
+ * here on a localized Windows. Name the common case (nothing registered)
+ * ourselves.
+ */
+async function changeError(verb, result) {
+  const query = await deps.runCommand("schtasks.exe", ["/Query", "/TN", TASK_NAME]);
+  if (query.code !== 0) {
+    return new Error(`no scheduled task named ${TASK_NAME} is registered; run install first`);
+  }
+  return new Error(
+    `schtasks ${verb} failed (exit ${result.code}): ${(result.stderr || result.stdout).trim()}`,
+  );
+}
+
 export async function disable() {
   const result = await deps.runCommand("schtasks.exe", [
     "/Change",
@@ -241,9 +267,7 @@ export async function disable() {
     "/DISABLE",
   ]);
   if (result.code !== 0) {
-    throw new Error(
-      `schtasks /DISABLE failed (exit ${result.code}): ${(result.stderr || result.stdout).trim()}`,
-    );
+    throw await changeError("/DISABLE", result);
   }
 }
 
@@ -255,9 +279,42 @@ export async function enable() {
     "/ENABLE",
   ]);
   if (result.code !== 0) {
-    throw new Error(
-      `schtasks /ENABLE failed (exit ${result.code}): ${(result.stderr || result.stdout).trim()}`,
-    );
+    throw await changeError("/ENABLE", result);
+  }
+}
+
+/**
+ * Asks the Task Scheduler cmdlets for one ASCII JSON line. `schtasks /Query`
+ * is no substitute: its labels, weekday names and date order follow the
+ * Windows display language and region.
+ */
+const STATUS_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  `$t = Get-ScheduledTask -TaskPath '\\' -TaskName '${TASK_NAME}'`,
+  "$i = $t | Get-ScheduledTaskInfo",
+  "$f = { param($d) if ($d) { $d.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture) } }",
+  "@{ enabled = [bool]$t.Settings.Enabled; next = [string](& $f $i.NextRunTime); last = [string](& $f $i.LastRunTime); result = [long]$i.LastTaskResult } | ConvertTo-Json -Compress",
+].join("; ");
+
+function powershellPath() {
+  const root = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
+  return join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+
+/** @returns {Promise<{ enabled: boolean, next: string, last: string, result: number } | null>} */
+async function queryTaskInfo() {
+  try {
+    const r = await deps.runCommand(powershellPath(), [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      STATUS_SCRIPT,
+    ]);
+    if (r.code !== 0) return null;
+    const info = JSON.parse(r.stdout);
+    return typeof info?.enabled === "boolean" ? info : null;
+  } catch {
+    return null;
   }
 }
 
@@ -273,6 +330,24 @@ export async function status() {
   if (result.code !== 0) {
     return { installed: false, enabled: false };
   }
+
+  const info = await queryTaskInfo();
+  if (info) {
+    const last = tryParseDate(info.last);
+    return {
+      installed: true,
+      enabled: info.enabled,
+      nextRun: tryParseDate(info.next),
+      // Task Scheduler uses a 1999-11-30 sentinel for "never ran".
+      lastRun: last && last.getFullYear() >= 2000 ? last : null,
+      // The cmdlet gives an unsigned number; `| 0` makes it signed like the
+      // schtasks text, so npm's -4058 does not read as 4294963238.
+      lastExitCode: Number.isInteger(info.result) ? normalizeSchtasksLastResult(info.result | 0) : null,
+    };
+  }
+
+  // The cmdlets are unavailable (for example PowerShell is blocked by policy):
+  // read what the schtasks text gives in the languages we know.
   const map = parseKeyValueList(result.stdout);
   const state = map["Scheduled Task State"] || map["タスクの状態"] || "";
   const statusText = map["Status"] || map["状態"] || "";

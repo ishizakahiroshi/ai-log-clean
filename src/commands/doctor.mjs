@@ -6,6 +6,7 @@ import { resolveNpxPath, GITHUB_SPEC, jobPinnedRetention } from "../scheduler/co
 import { readLastRun, jobFailedAfterLastRun } from "../utils/last-run.mjs";
 import { readClaudeSettings } from "../providers/claude-code-settings.mjs";
 import { providerPolicy } from "../utils/provider-policy.mjs";
+import { parseOptionsOrReport } from "../utils/errors.mjs";
 
 const LABEL_WIDTH = 10;
 const INSTALL_HINT = `run: npx -y ${GITHUB_SPEC} install`;
@@ -131,7 +132,7 @@ export function checkLastExit({
       id: "lastExit",
       label: "Last exit",
       status: "!!",
-      detail: `${failedJob} (job failed before run; last-run.json is from an earlier run)`,
+      detail: `${failedJob} (job failed before run; ${lastRun ? "last-run.json is from an earlier run" : "no run has finished yet"})`,
       fix: "run: npx -y github:ishizakahiroshi/ai-log-clean run --dry-run",
     };
   }
@@ -174,9 +175,17 @@ export function checkLastExit({
 }
 
 /**
- * @param {{ ok: boolean, error?: Error|string|null }} opts
+ * @param {{ ok: boolean, error?: Error|string|null, ignored?: string[] }} opts
  */
-export function checkConfig({ ok, error = null } = { ok: true }) {
+export function checkConfig({ ok, error = null, ignored = [] } = { ok: true }) {
+  if (ok && ignored.length > 0) {
+    return {
+      id: "config",
+      label: "Config",
+      status: "--",
+      detail: `ignored ${ignored.join("; ")}; check the spelling`,
+    };
+  }
   if (ok) {
     return { id: "config", label: "Config", status: "ok", detail: "" };
   }
@@ -265,10 +274,11 @@ function formatCheckLine(r) {
 }
 
 /**
- * @param {string[]} _argv unused (no flags yet)
+ * @param {string[]} argv no flags yet; anything given is refused
  * @returns {Promise<number>} 0 all ok / neutral, 1 if any !!
  */
-export async function run(_argv) {
+export async function run(argv) {
+  if (parseOptionsOrReport(argv) === null) return 2;
   const results = [];
 
   results.push(checkNodeVersion(process.version));
@@ -302,13 +312,14 @@ export async function run(_argv) {
   let configOk = true;
   let configErr = null;
   let cfg = null;
+  const ignored = [];
   try {
-    cfg = await loadConfig();
+    cfg = await loadConfig({ onIgnored: (what) => ignored.push(what) });
   } catch (err) {
     configOk = false;
     configErr = err;
   }
-  results.push(checkConfig({ ok: configOk, error: configErr }));
+  results.push(checkConfig({ ok: configOk, error: configErr, ignored }));
 
   let jobText = null;
   try {

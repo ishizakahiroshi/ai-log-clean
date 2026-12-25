@@ -13,8 +13,9 @@
  * must not invoke the router or call `process.exit`.
  */
 
+import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 const SUBCOMMANDS = {
   install: (rest) => import("./commands/install.mjs").then((m) => m.run(rest)),
@@ -42,9 +43,11 @@ Subcommands:
               --retention-days N    pin N into the job (default: read config.toml)
               --ref COMMIT          pin the job to one commit, 7-40 hex digits
                                     (default: run the main HEAD of each day)
+              --delete              the job deletes instead of archiving
               --yes                 skip interactive prompts
   uninstall   Remove the schedule
-              --purge               also remove ~/.ai-log-clean/ config + logs
+              --purge               also remove ~/.ai-log-clean/: config, logs
+                                    and every quarantined file
   disable     Temporarily stop the schedule (keep config)
   enable      Resume the schedule
   status      Show schedule registration + last run summary
@@ -52,11 +55,11 @@ Subcommands:
   run         Run cleanup once (this is what the scheduler invokes)
               --dry-run             plan only, no changes
               --delete              actually delete (default is archive-only)
-               --retention-days N    override per-run
-               --budget SIZE         capacity limit (for example 2GB)
-               --provider NAME       limit to one provider
-               --max-deletes N       cap removals per run
-               --json                output one JSON object (progress goes to stderr)
+              --retention-days N    override per-run
+              --budget SIZE         capacity limit (for example 2GB)
+              --provider NAME       limit to one provider
+              --max-deletes N       cap removals per run
+              --json                output one JSON object (progress goes to stderr)
   list        Show current size + oldest file per provider
               --json                output one JSON object
   init        Write a config.toml template to ~/.ai-log-clean/
@@ -67,13 +70,13 @@ Subcommands:
               restore <YYYY-MM-DD> [--provider NAME] [--dry-run] [--force]
 
 Examples:
-  bunx github:ishizakahiroshi/ai-log-clean --dry-run
-  bunx github:ishizakahiroshi/ai-log-clean --dry-run --retention-days 30
-  bunx github:ishizakahiroshi/ai-log-clean install --at 12:00 --retention-days 60
-  bunx github:ishizakahiroshi/ai-log-clean list
-  bunx github:ishizakahiroshi/ai-log-clean doctor
-  bunx github:ishizakahiroshi/ai-log-clean quarantine list
-  bunx github:ishizakahiroshi/ai-log-clean uninstall --purge
+  npx -y github:ishizakahiroshi/ai-log-clean --dry-run
+  npx -y github:ishizakahiroshi/ai-log-clean --dry-run --retention-days 30
+  npx -y github:ishizakahiroshi/ai-log-clean install --at 12:00 --retention-days 60
+  npx -y github:ishizakahiroshi/ai-log-clean list
+  npx -y github:ishizakahiroshi/ai-log-clean doctor
+  npx -y github:ishizakahiroshi/ai-log-clean quarantine list
+  npx -y github:ishizakahiroshi/ai-log-clean uninstall --purge
 
 Documentation: https://github.com/ishizakahiroshi/ai-log-clean
 `;
@@ -140,11 +143,19 @@ async function main(argv) {
       process.stdout.write(USAGE);
       return 0;
     }
-    return SUBCOMMANDS.run(argv);
+    if (!argv[0].startsWith("-")) {
+      process.stderr.write(
+        `unknown subcommand: ${JSON.stringify(argv[0])}\nSee 'ai-log-clean --help' for usage.\n`,
+      );
+      return 2;
+    }
+    return runSubcommand("run", argv);
   }
 
-  const sub = argv[subIdx];
-  const rest = [...argv.slice(0, subIdx), ...argv.slice(subIdx + 1)];
+  return runSubcommand(argv[subIdx], [...argv.slice(0, subIdx), ...argv.slice(subIdx + 1)]);
+}
+
+async function runSubcommand(sub, rest) {
   const handler = SUBCOMMANDS[sub];
   try {
     return await handler(rest);
@@ -156,11 +167,17 @@ async function main(argv) {
   }
 }
 
+/**
+ * True when this file is the process entry point. Real paths are compared:
+ * on macOS / Linux `npx` and `bunx` start `node_modules/.bin/ai-log-clean`, a
+ * symlink to this file, and Node keeps the link path in argv[1] while
+ * import.meta.url is already resolved.
+ */
 function isDirectRun() {
   const entry = process.argv[1];
   if (!entry) return false;
   try {
-    return import.meta.url === pathToFileURL(resolve(entry)).href;
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(entry));
   } catch {
     return false;
   }

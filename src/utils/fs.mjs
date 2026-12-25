@@ -9,9 +9,20 @@
  *     session-state). The whole directory archives or deletes as a unit.
  */
 
-import { readdir, stat, lstat, realpath, mkdir, rename, rm, cp } from "node:fs/promises";
+import {
+  readdir, stat, lstat, realpath, mkdir, mkdtemp, rename, link, rm, cp, open,
+} from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, relative, dirname, isAbsolute, extname, resolve, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+/**
+ * Directory in a quarantine batch, next to the provider directories, that
+ * holds a copy which is not complete yet. One that a stopped run left behind
+ * is not an archived entry: list and restore skip it, and it goes away with
+ * its batch.
+ */
+export const PARTIAL_PREFIX = ".alc-partial-";
 
 /**
  * Raised when a path would leave its provider root. `reason` is a short,
@@ -199,6 +210,11 @@ export async function safeStat(path) {
  *   - Falls back to copy+remove on EXDEV (cross-filesystem rename), which
  *     fires when ~/.ai-log-clean lives on a different volume than the
  *     provider's session directory (e.g. profile on D: with quarantine on C:).
+ *     If the copy, or removing a source file afterwards, fails, the copy is
+ *     dropped again and the source stays where it was. The copy is made in a
+ *     directory of its own (PARTIAL_PREFIX) and gets the entry's name only
+ *     when it is complete, so a run that is stopped halfway leaves nothing
+ *     that looks like an archived entry, and no run drops the copy of another.
  *   - Avoids clobbering an existing quarantine target by appending `.2`,
  *     `.3`, ... — `fs.rename` cannot atomically replace an existing directory
  *     on either POSIX or Windows, and we'd rather keep the older copy than
@@ -220,28 +236,110 @@ export async function moveToQuarantine({ source, sourceRoot, provider, quarantin
   await mkdir(dirname(target), { recursive: true, mode: 0o700 });
   try {
     await rename(source, target);
+    return target;
   } catch (err) {
-    if (err && err.code === "EXDEV") {
-      // Cross-device: fall back to a recursive copy + remove. fs.cp handles
-      // both files and directories.
-      await cp(source, target, { recursive: true, force: false, errorOnExist: true });
-      await rm(source, { recursive: true, force: true });
-    } else {
-      throw err;
-    }
+    if (err?.code !== "EXDEV") throw err;
+  }
+  return copyToQuarantine(source, baseTarget, join(quarantineRoot, today));
+}
+
+/** The cross-device part of moveToQuarantine: copy, then remove the source. */
+async function copyToQuarantine(source, baseTarget, batchDir) {
+  const isDirectory = (await lstat(source)).isDirectory();
+  const partialDir = await mkdtemp(join(batchDir, PARTIAL_PREFIX));
+  let target;
+  try {
+    const copy = join(partialDir, "payload");
+    await cp(source, copy, {
+      recursive: true,
+      force: false,
+      errorOnExist: true,
+      preserveTimestamps: true,
+    });
+    target = await placeCopy(copy, baseTarget, isDirectory);
+  } finally {
+    await rm(partialDir, { recursive: true, force: true }).catch(() => {});
+  }
+  try {
+    await rm(source, { recursive: true, force: true });
+  } catch (rmErr) {
+    // A file that cannot be removed (still open, for example) is intact,
+    // so drop the copy: otherwise every daily run adds another one. A
+    // directory may already be half removed; there the copy must stay.
+    const left = await lstat(source).catch(() => null);
+    if (left?.isFile()) await rm(target, { force: true }).catch(() => {});
+    throw rmErr;
   }
   return target;
 }
 
-async function pickFreeName(basePath) {
-  if (!existsSync(basePath)) return basePath;
+/** `name.ext`, then `name.2.ext`, `name.3.ext`, ... */
+function* quarantineNames(basePath) {
+  yield basePath;
   const ext = extname(basePath);
   const stem = ext ? basePath.slice(0, -ext.length) : basePath;
-  for (let i = 2; i < 1000; i++) {
-    const candidate = `${stem}.${i}${ext}`;
+  for (let i = 2; i < 1000; i++) yield `${stem}.${i}${ext}`;
+}
+
+function namesTakenError(basePath) {
+  return new Error(`quarantine target already exists and 998 fallback names are taken: ${basePath}`);
+}
+
+async function pickFreeName(basePath) {
+  for (const candidate of quarantineNames(basePath)) {
     if (!existsSync(candidate)) return candidate;
   }
-  throw new Error(`quarantine target already exists and 998 fallback names are taken: ${basePath}`);
+  throw namesTakenError(basePath);
+}
+
+/**
+ * Give a complete copy the first free name, without replacing an entry that
+ * another run puts there at the same time.
+ */
+async function placeCopy(copy, basePath, isDirectory) {
+  for (const candidate of quarantineNames(basePath)) {
+    if (existsSync(candidate)) continue;
+    try {
+      if (isDirectory) await renameDirectory(copy, candidate);
+      else await linkOrRename(copy, candidate);
+      return candidate;
+    } catch (err) {
+      if (!existsSync(candidate)) throw err;
+    }
+  }
+  throw namesTakenError(basePath);
+}
+
+/** rename refuses a directory that has content. On Windows it also fails while
+ * a virus scanner still holds a file that was just written: wait for that. */
+async function renameDirectory(from, to) {
+  for (let wait = 50; ; wait *= 2) {
+    try {
+      return await rename(from, to);
+    } catch (err) {
+      const held = ["EPERM", "EACCES", "EBUSY"].includes(err?.code);
+      if (!held || wait > 1000 || existsSync(to)) throw err;
+      await sleep(wait);
+    }
+  }
+}
+
+/** rename would replace an existing file; a hard link never does. */
+async function linkOrRename(from, to) {
+  try {
+    await link(from, to);
+  } catch (err) {
+    if (err?.code === "EEXIST") throw err;
+    // No hard links on this volume (exFAT, for example): create the name,
+    // which fails when it exists, and replace that empty file.
+    await (await open(to, "wx", 0o600)).close();
+    try {
+      await rename(from, to);
+    } catch (renameErr) {
+      await rm(to, { force: true });
+      throw renameErr;
+    }
+  }
 }
 
 /**

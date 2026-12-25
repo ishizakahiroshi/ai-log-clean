@@ -15,7 +15,9 @@
  *
  * A zero-dependency TOML subset parser covers the keys above. Unknown keys
  * and sections are ignored so a future schema can grow without breaking
- * older clients. Missing file → defaults only.
+ * older clients; `run` and `doctor` name them, because a misspelled
+ * `[providers.cursor-agent]` leaves that provider enabled. Missing file →
+ * defaults only.
  */
 
 import { readFile } from "node:fs/promises";
@@ -76,10 +78,14 @@ export function effectiveRetentionDays(cfg, provider) {
  *           exclude_files (array of strings)
  *   - values: bare integers, true/false, "double-quoted" strings,
  *             ["a", "b"] string arrays
+ *
+ * @param {string} text
+ * @param {{ onIgnored?: (what: string) => void }} [opts] told about every
+ *   section and key that has no effect, for example `line 5: [providers.foo]`
  */
-export function parseConfigToml(text) {
+export function parseConfigToml(text, { onIgnored = () => {} } = {}) {
   const partial = { defaults: {}, providers: {} };
-  let section = null; // "defaults" | { provider: name }
+  let section; // undefined before the first header | null | "defaults" | { provider: name }
 
   const lines = String(text).split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -99,17 +105,24 @@ export function parseConfigToml(text) {
         if (!name || name.includes(".")) {
           // nested beyond providers.<name> is ignored as unknown section
           section = null;
+          onIgnored(`line ${lineNo}: [${header}]`);
         } else {
+          if (!PROVIDERS.includes(name)) onIgnored(`line ${lineNo}: [${header}]`);
           if (!partial.providers[name]) partial.providers[name] = {};
           section = { provider: name };
         }
       } else {
         section = null; // unknown section — skip its keys
+        onIgnored(`line ${lineNo}: [${header}]`);
       }
       continue;
     }
 
-    if (section === null) continue; // key outside a known section
+    if (section === null) continue; // key in an unknown section
+    if (section === undefined) {
+      onIgnored(`line ${lineNo}: ${line.split("=")[0].trim().slice(0, 40)} (not under a [section])`);
+      continue;
+    }
 
     const eq = line.indexOf("=");
     if (eq === -1) throw new Error(`line ${lineNo}: expected key = value`);
@@ -124,8 +137,9 @@ export function parseConfigToml(text) {
         partial.defaults.budgetBytes = parseTomlByteSize(raw, lineNo);
       } else if (key === "delete") {
         partial.defaults.delete = parseTomlBool(raw, lineNo);
+      } else {
+        onIgnored(`line ${lineNo}: ${key} in [defaults]`);
       }
-      // unknown defaults keys ignored
     } else if (section && section.provider) {
       const p = partial.providers[section.provider];
       if (key === "enabled") {
@@ -134,8 +148,9 @@ export function parseConfigToml(text) {
         p.retentionDays = parseTomlInt(raw, lineNo);
       } else if (key === "exclude_files") {
         p.excludeFiles = parseTomlStringArray(raw, lineNo);
+      } else if (PROVIDERS.includes(section.provider)) {
+        onIgnored(`line ${lineNo}: ${key} in [providers.${section.provider}]`);
       }
-      // unknown provider keys ignored
     }
   }
   return partial;
@@ -246,7 +261,8 @@ export function mergeConfig(base, partial) {
   return base;
 }
 
-export async function loadConfig() {
+/** @param {{ onIgnored?: (what: string) => void }} [opts] see parseConfigToml */
+export async function loadConfig(opts = {}) {
   const cfg = defaultConfig();
   if (existsSync(CONFIG_FILE)) {
     let text;
@@ -258,7 +274,7 @@ export async function loadConfig() {
       );
     }
     try {
-      const partial = parseConfigToml(text);
+      const partial = parseConfigToml(text, opts);
       mergeConfig(cfg, partial);
     } catch (err) {
       throw new Error(

@@ -16,7 +16,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
-import { mkdtemp, mkdir, writeFile, readdir } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -247,6 +247,13 @@ test("parseConfigToml: CONFIG_TEMPLATE round-trips into a valid shape", () => {
   assert.deepEqual(cfg.providers.grok.excludeFiles, ["logs/unified.jsonl"]);
 });
 
+test("parseConfigToml: the template and every documented key are recognized", () => {
+  const ignored = [];
+  const text = `${CONFIG_TEMPLATE}\n[providers.codex]\nretention_days = 90\n[defaults]\nbudget_bytes = "2GB"\n`;
+  parseConfigToml(text, { onIgnored: (what) => ignored.push(what) });
+  assert.deepEqual(ignored, []);
+});
+
 test("parseConfigToml: rejects bad types", () => {
   assert.throws(() => parseConfigToml("[defaults]\nretention_days = true\n"), /integer/);
   assert.throws(() => parseConfigToml("[defaults]\ndelete = yes\n"), /true\/false/);
@@ -350,6 +357,64 @@ test("buildNpxRunArgs: always uses npx -y github spec (no bunx)", async () => {
   assert.equal(parseAt("7:05").minute, 5);
   assert.equal(systemdQuote("simple"), "simple");
   assert.match(systemdQuote("a b"), /"/);
+});
+
+// launchd and systemd do not read the shell profile, and npx starts with
+// `#!/usr/bin/env node`: without a PATH in the job, a Homebrew / nvm node is
+// not found and the job exits 127 every day.
+test("scheduled jobs carry a PATH that contains the npx and node directories", async () => {
+  const { buildLaunchAgentPlist, buildSystemdUnits } = await import("../src/scheduler/common.mjs");
+  const opts = {
+    npxPath: "/synthetic/npx-dir/npx",
+    nodePath: "/synthetic/100% node/bin/node",
+    at: "12:00",
+  };
+  const plist = buildLaunchAgentPlist({ ...opts, label: "com.ai-log-clean", logPath: "/synthetic/cleanup.log" });
+  assert.match(
+    plist,
+    /<key>EnvironmentVariables<\/key>\s*<dict>\s*<key>PATH<\/key>\s*<string>\/synthetic\/npx-dir:\/synthetic\/100% node\/bin:[^<]*\/usr\/bin:\/bin[^<]*<\/string>/,
+  );
+  const { service } = buildSystemdUnits({ ...opts, unitName: "ai-log-clean" });
+  // Quoted as one assignment; `%` is doubled because it starts a specifier.
+  assert.match(service, /^Environment="PATH=\/synthetic\/npx-dir:\/synthetic\/100%% node\/bin:[^"]*\/usr\/bin[^"]*"$/m);
+});
+
+test("windows run.ps1: node is found even when it is not on the task's PATH", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("runs Windows PowerShell");
+    return;
+  }
+  const { buildWindowsRunPs1 } = await import("../src/scheduler/common.mjs");
+  const { encodeRunPs1 } = await import("../src/scheduler/windows.mjs");
+  const { spawnSync } = await import("node:child_process");
+  const dir = await mkdtemp(join(tmpdir(), "alc-ps1-"));
+  try {
+    // Stands in for npx.cmd: like the package's launcher, it calls plain `node`.
+    const fakeNpx = join(dir, "npx.cmd");
+    await writeFile(fakeNpx, "@node -e \"console.log('node ran')\"\r\n");
+    const script = join(dir, "run.ps1");
+    await writeFile(script, encodeRunPs1(buildWindowsRunPs1({ npxPath: fakeNpx })));
+    const system32 = join(process.env.SystemRoot, "System32");
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== "PATH"));
+    const r = spawnSync(
+      join(system32, "WindowsPowerShell", "v1.0", "powershell.exe"),
+      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
+      { encoding: "utf8", env: { ...env, PATH: system32 }, timeout: 60_000 },
+    );
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /node ran/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("stableNodePath: a Homebrew Cellar path becomes the version-independent opt path", async () => {
+  const { stableNodePath } = await import("../src/scheduler/common.mjs");
+  const cellar = "/opt/homebrew/Cellar/node@22/22.11.0/bin/node";
+  const linked = "/opt/homebrew/opt/node@22/bin/node";
+  assert.equal(stableNodePath(cellar, (p) => p === linked), linked);
+  assert.equal(stableNodePath(cellar, () => false), cellar);
+  assert.equal(stableNodePath("/usr/local/bin/node", () => true), "/usr/local/bin/node");
 });
 
 test("buildTaskXml: daily trigger + wscript action", async () => {
