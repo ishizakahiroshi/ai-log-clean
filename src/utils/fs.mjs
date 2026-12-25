@@ -9,7 +9,9 @@
  *     session-state). The whole directory archives or deletes as a unit.
  */
 
-import { readdir, stat, lstat, realpath, mkdir, rename, rm, cp } from "node:fs/promises";
+import {
+  readdir, stat, lstat, realpath, mkdir, rename, rm, cp, open, copyFile, chmod, utimes,
+} from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, relative, dirname, isAbsolute, extname, resolve, sep } from "node:path";
 
@@ -200,7 +202,8 @@ export async function safeStat(path) {
  *     fires when ~/.ai-log-clean lives on a different volume than the
  *     provider's session directory (e.g. profile on D: with quarantine on C:).
  *     If the copy, or removing a source file afterwards, fails, the copy is
- *     dropped again and the source stays where it was.
+ *     dropped again and the source stays where it was. Each run copies to a
+ *     name it created itself, so it never drops the copy of another run.
  *   - Avoids clobbering an existing quarantine target by appending `.2`,
  *     `.3`, ... — `fs.rename` cannot atomically replace an existing directory
  *     on either POSIX or Windows, and we'd rather keep the older copy than
@@ -218,28 +221,22 @@ export async function moveToQuarantine({ source, sourceRoot, provider, quarantin
   }
   await assertWithinProviderRoot(source, sourceRoot);
   const baseTarget = join(quarantineRoot, today, provider, rel);
-  const target = await pickFreeName(baseTarget);
+  let target = await pickFreeName(baseTarget);
   await mkdir(dirname(target), { recursive: true, mode: 0o700 });
   try {
     await rename(source, target);
   } catch (err) {
     if (err && err.code === "EXDEV") {
-      // Cross-device: fall back to a recursive copy + remove. fs.cp handles
-      // both files and directories.
+      // Cross-device: fall back to a copy + remove.
+      const info = await lstat(source);
+      target = await claimFreeName(baseTarget, info.isDirectory());
       try {
-        await cp(source, target, {
-          recursive: true,
-          force: false,
-          errorOnExist: true,
-          preserveTimestamps: true,
-        });
+        await copyToClaimed(source, target, info);
       } catch (copyErr) {
-        // The source is still complete. A partial copy left here would take
-        // the entry's name, and a later restore would put it back instead of
-        // the full one. (EEXIST: another run took the name; not our copy.)
-        if (copyErr?.code !== "ERR_FS_CP_EEXIST") {
-          await rm(target, { recursive: true, force: true }).catch(() => {});
-        }
+        // Nothing was removed from the source yet. A partial copy left here
+        // would take the entry's name, and a later restore would put it back
+        // instead of the full one.
+        await rm(target, { recursive: true, force: true }).catch(() => {});
         throw copyErr;
       }
       try {
@@ -259,15 +256,63 @@ export async function moveToQuarantine({ source, sourceRoot, provider, quarantin
   return target;
 }
 
-async function pickFreeName(basePath) {
-  if (!existsSync(basePath)) return basePath;
+/** `name.ext`, then `name.2.ext`, `name.3.ext`, ... */
+function* quarantineNames(basePath) {
+  yield basePath;
   const ext = extname(basePath);
   const stem = ext ? basePath.slice(0, -ext.length) : basePath;
-  for (let i = 2; i < 1000; i++) {
-    const candidate = `${stem}.${i}${ext}`;
+  for (let i = 2; i < 1000; i++) yield `${stem}.${i}${ext}`;
+}
+
+function namesTakenError(basePath) {
+  return new Error(`quarantine target already exists and 998 fallback names are taken: ${basePath}`);
+}
+
+async function pickFreeName(basePath) {
+  for (const candidate of quarantineNames(basePath)) {
     if (!existsSync(candidate)) return candidate;
   }
-  throw new Error(`quarantine target already exists and 998 fallback names are taken: ${basePath}`);
+  throw namesTakenError(basePath);
+}
+
+/**
+ * Like pickFreeName, but creates the (empty) target, which fails when the name
+ * exists. Two runs that archive the same entry at the same time then copy to
+ * different names. With a shared one, the run that finds the source already
+ * gone would drop the only complete copy.
+ */
+async function claimFreeName(basePath, isDirectory) {
+  for (const candidate of quarantineNames(basePath)) {
+    try {
+      if (isDirectory) await mkdir(candidate, { mode: 0o700 });
+      else await (await open(candidate, "wx", 0o600)).close();
+      return candidate;
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+    }
+  }
+  throw namesTakenError(basePath);
+}
+
+/** Copy to a target made by claimFreeName, keeping mode and modification times. */
+async function copyToClaimed(source, target, info) {
+  if (info.isDirectory()) {
+    // One child at a time: cp refuses a target directory that already exists.
+    for (const name of await readdir(source)) {
+      await cp(join(source, name), join(target, name), {
+        recursive: true,
+        force: false,
+        errorOnExist: true,
+        preserveTimestamps: true,
+      });
+    }
+    await chmod(target, info.mode);
+  } else {
+    // Not cp: it replaces an existing file by removing it first, which would
+    // free the claimed name for another run.
+    await copyFile(source, target);
+    await utimes(target, info.atime, info.mtime);
+  }
 }
 
 /**

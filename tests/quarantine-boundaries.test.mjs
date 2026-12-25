@@ -278,7 +278,7 @@ test(`failed forced ${failure} preserves a colliding parent file`, async (t) => 
 }
 
 /** A provider session and an archive step whose rename always crosses devices. */
-async function archiveFixture(t, { cp, rm } = {}) {
+async function archiveFixture(t, { copyFile, rm } = {}) {
   const f = await fixture(t);
   const source = join(f.providerRoot, "a", "live.jsonl");
   await fs.mkdir(dirname(source), { recursive: true });
@@ -286,7 +286,8 @@ async function archiveFixture(t, { cp, rm } = {}) {
   t.mock.method(fs, "rename", async () => {
     throw Object.assign(new Error("synthetic cross-device move"), { code: "EXDEV" });
   });
-  if (cp) t.mock.method(fs, "cp", cp);
+  const realCopyFile = fs.copyFile;
+  if (copyFile) t.mock.method(fs, "copyFile", (from, to) => copyFile(from, to, realCopyFile));
   const realRm = fs.rm;
   if (rm) t.mock.method(fs, "rm", (path, opts) => rm(path, opts, { source, realRm }));
   syncBuiltinESMExports();
@@ -304,7 +305,7 @@ async function archiveFixture(t, { cp, rm } = {}) {
 
 test("cross-device archive: a failed copy leaves the source and no partial copy", async (t) => {
   const { source, batch, archive } = await archiveFixture(t, {
-    cp: async (_source, target) => {
+    copyFile: async (_source, target) => {
       await fs.writeFile(target, "synthetic part");
       throw Object.assign(new Error("synthetic full disk"), { code: "ENOSPC" });
     },
@@ -335,4 +336,55 @@ test("cross-device archive: the copy keeps the modification time", async (t) => 
   assert.equal(await fs.readFile(target, "utf8"), "synthetic session log");
   assert.equal((await fs.stat(target)).mtime.getTime(), old.getTime());
   await assert.rejects(fs.stat(source), { code: "ENOENT" });
+});
+
+test("cross-device archive: a run that loses the race keeps the other run's copy", async (t) => {
+  // The other run archives the same session after this run has chosen its
+  // target and before it copies, so this copy finds no source any more.
+  let other = null;
+  const f = await archiveFixture(t, {
+    copyFile: async (from, to, realCopyFile) => {
+      if (other === null) {
+        other = "started";
+        other = await f.archive();
+      }
+      return realCopyFile(from, to);
+    },
+  });
+  await assert.rejects(f.archive, { code: "ENOENT" });
+  assert.equal(await fs.readFile(other, "utf8"), "synthetic session log");
+  assert.deepEqual(await fs.readdir(f.batch), [basename(other)]);
+});
+
+test("cross-device archive: a session directory keeps its files, times and earlier copies", async (t) => {
+  const f = await fixture(t);
+  const source = join(f.providerRoot, "session");
+  const log = join(source, "sub", "log.jsonl");
+  const old = new Date("2026-01-02T03:04:05Z");
+  t.mock.method(fs, "rename", async () => {
+    throw Object.assign(new Error("synthetic cross-device move"), { code: "EXDEV" });
+  });
+  syncBuiltinESMExports();
+  const targets = [];
+  for (const text of ["first", "second"]) {
+    await fs.mkdir(dirname(log), { recursive: true });
+    await fs.writeFile(log, text);
+    await fs.utimes(log, old, old);
+    targets.push(
+      await moveToQuarantine({
+        source,
+        sourceRoot: f.providerRoot,
+        provider: "grok",
+        quarantineRoot: f.opts.quarantineRoot,
+        today: "2026-07-11",
+      }),
+    );
+    await assert.rejects(fs.stat(source), { code: "ENOENT" });
+  }
+  assert.deepEqual(targets.map((x) => basename(x)), ["session", "session.2"]);
+  for (const [i, text] of ["first", "second"].entries()) {
+    const copied = join(targets[i], "sub", "log.jsonl");
+    assert.equal(await fs.readFile(copied, "utf8"), text);
+    assert.equal((await fs.stat(copied)).mtime.getTime(), old.getTime());
+  }
 });
