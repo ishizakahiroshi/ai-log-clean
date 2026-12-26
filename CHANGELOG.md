@@ -33,6 +33,17 @@ versions.
   `install` is re-run.
 
 ### Changed
+- Logs put back by `quarantine restore` are left alone by the cleanup for 30
+  days. They keep their old dates, so the next run used to archive them again.
+  This also holds with `--delete`, and under `budget_bytes` / `--budget`, where
+  they neither are selected nor count toward the limit. Sessions made of
+  several files are kept whole. `run` (including `--dry-run`), `status` and
+  `doctor` show how many restored logs are kept (`kept_restored` in
+  `run --json`, `restored` in `status --json`). The list is stored in
+  `~/.ai-log-clean/restored/`, expires by itself and is removed by
+  `uninstall --purge`; if it cannot be read or written, the cleanup and the
+  restore go on and say so. A job pinned with `install --ref` to an older
+  commit does not know the list until `install` is re-run.
 - Node.js 22 or later is now required (`engines.node` is `>=22`; Node.js 20
   reached end of life in April 2026). CI runs the unit tests on Node.js 22 and
   24 on Linux, macOS and Windows, `doctor` flags Node.js older than 22, and the
@@ -145,8 +156,7 @@ versions.
   registered when it could not be removed; it used to exit 0. On Windows it
   also removes the scripts that `install` put in `%LOCALAPPDATA%\ai-log-clean`.
 - `quarantine restore` says when there is no batch for the given date, and
-  after a restore that the logs keep their old dates and may be archived again
-  by the next run.
+  after a restore how long the logs are kept and how to keep them longer.
 - `run --dry-run --max-deletes N` reports `capped` when all providers together
   exceed N, like the real run; it used to compare each provider on its own.
 - `run` and `doctor` name the sections and keys in `config.toml` that have no

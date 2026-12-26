@@ -7,6 +7,8 @@
  * restore moves files back to each provider's source root. Absolute original
  * paths are not stored; destination is join(providerSourceRoot, rel).
  * Collisions are skipped unless restore is explicitly given --force.
+ * What is put back is recorded (utils/restored.mjs), so that `run` leaves it
+ * alone for 30 days.
  */
 
 import { parseArgs } from "node:util";
@@ -28,6 +30,8 @@ import {
   pruneQuarantine,
   quarantineExpiresInDays,
 } from "../utils/quarantine.mjs";
+import { formatLocalDateTime } from "../utils/output.mjs";
+import { RESTORED_KEEP_DAYS, createRestoredRecorder } from "../utils/restored.mjs";
 
 import * as claudeCode from "../providers/claude-code.mjs";
 import * as codex from "../providers/codex.mjs";
@@ -46,6 +50,12 @@ Usage:
   ai-log-clean quarantine prune [--dry-run]
   ai-log-clean quarantine restore <YYYY-MM-DD> [--provider NAME] [--dry-run] [--force]
 `;
+
+/** How to keep restored logs beyond the 30 days. */
+const KEEP_LONGER =
+  "raise retention_days in ~/.ai-log-clean/config.toml. " +
+  "If the job was installed with --retention-days, that number overrides [defaults]: " +
+  "also re-run install without it.";
 
 /**
  * Default map of provider → source root (string) or resolver (rel → string).
@@ -383,7 +393,8 @@ async function pruneEmptyDirs(dir) {
  *   dryRun?: boolean,
  *   force?: boolean,
  *   providerRoots?: Record<string, string | ((rel: string) => string)>,
- * }} opts
+ *   onRestore?: (dest: string) => Promise<void>,
+ * }} opts `onRestore` is told about every file just before it is put back
  * @returns {Promise<{
  *   restored: number,
  *   skipped: number,
@@ -488,6 +499,7 @@ export async function restoreFromQuarantine(opts) {
       }
 
       try {
+        await opts.onRestore?.(dest);
         await moveBack(source, dest, sourceRoot, force);
         restored += 1;
         bytes += size;
@@ -607,6 +619,7 @@ export async function run(argv) {
     }
 
     const dryRun = Boolean(values["dry-run"]);
+    const recorder = createRestoredRecorder();
     let result;
     try {
       result = await restoreFromQuarantine({
@@ -615,19 +628,30 @@ export async function run(argv) {
         provider: onlyProvider,
         dryRun,
         force: Boolean(values.force),
+        onRestore: recorder.add,
       });
     } catch (err) {
       process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
       return 1;
+    } finally {
+      await recorder.close();
     }
 
     process.stdout.write(formatRestoreReport(result));
-    if (!dryRun && result.restored > 0) {
+    if (result.restored > 0 && recorder.recorded > 0) {
+      const until = new Date(Date.now() + RESTORED_KEEP_DAYS * 24 * 60 * 60 * 1000);
       process.stdout.write(
-        "Restored logs keep their old dates, so the next run may archive them again. " +
-          "To keep them, run 'ai-log-clean disable' or raise retention_days in ~/.ai-log-clean/config.toml. " +
-          "If the job was installed with --retention-days, that number overrides [defaults]: " +
-          "also re-run install without it.\n",
+        `Restored logs are not cleaned for ${RESTORED_KEEP_DAYS} days (until ${formatLocalDateTime(until)}). ` +
+          "They keep their old dates, so after that they are cleaned like any other log. " +
+          "A job pinned with install --ref to an older commit does not do this yet: re-run install. " +
+          `To keep them longer, ${KEEP_LONGER}\n`,
+      );
+    }
+    if (result.restored > 0 && recorder.error) {
+      process.stderr.write(
+        `could not record the restored logs (${failureReason(recorder.error)}), ` +
+          "so the next run may clean them again. " +
+          `To keep them, run 'ai-log-clean disable' or ${KEEP_LONGER}\n`,
       );
     }
 

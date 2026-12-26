@@ -35,8 +35,8 @@ npx -y github:ishizakahiroshi/ai-log-clean enable
 # Self-check (Node, npx, schedule, config, providers)
 npx -y github:ishizakahiroshi/ai-log-clean doctor
 
-# Remove the schedule and (optionally) ~/.ai-log-clean: config, logs
-# and everything still in quarantine
+# Remove the schedule and (optionally) ~/.ai-log-clean: config, logs,
+# everything still in quarantine and the list of restored logs
 npx -y github:ishizakahiroshi/ai-log-clean uninstall
 npx -y github:ishizakahiroshi/ai-log-clean uninstall --purge
 ```
@@ -72,6 +72,7 @@ This tool deletes files for a living, so the default is conservative.
 
 - **Default is archive-only.** Files past their retention are moved into `~/.ai-log-clean/quarantine/<YYYY-MM-DD>/` (directory layout preserved; no compression). Quarantine entries older than 30 days are removed at the start of each non-dry-run.
 - **Undo via quarantine.** `quarantine list` shows each batch's remaining retention; `quarantine prune --dry-run` previews expired-batch cleanup. `quarantine restore <YYYY-MM-DD>` skips existing destinations unless explicit `--force` is given. Prefer `restore --dry-run` first.
+- **Restored logs stay for 30 days.** They keep their old dates, so the cleanup (also with `--delete` or `budget_bytes`) leaves everything that `quarantine restore` put back alone for 30 days; after that it is treated like any other log. A session made of several files is kept whole. `--dry-run`, `status` and `doctor` show how many restored logs are kept. The original locations and the time of the restore are stored in `~/.ai-log-clean/restored/` and removed after 30 days. If that list cannot be read or written, the cleanup and the restore go on and say so: the logs may then be cleaned again. A job pinned with `--ref` to a commit older than this feature does not know the list: re-run `install` to move the pin.
 - **Real deletion requires `--delete`.** Pass it on the CLI, or set `defaults.delete = true` in `config.toml`.
 - **`--dry-run` prints the plan** without touching anything.
 - **`--max-deletes N`** caps a single run at N file or directory removals — a runaway bug can only damage a bounded number of items. It applies to runs where you pass it; the scheduled job from `install` runs without a cap. Files that must stay together (an Antigravity `.db` / `.db-shm` / `.db-wal` triple) count as one batch: if the whole batch does not fit in what is left of N, it waits for a later run instead of being split. The same goes for `budget_bytes`: a batch is selected whole or not at all.
@@ -118,7 +119,7 @@ enabled = true
 
 `npx -y github:ishizakahiroshi/ai-log-clean init` writes this template to `~/.ai-log-clean/config.toml`.
 
-`budget_bytes` (or `run --budget SIZE`) limits the total size of the enabled providers' logs. When they are still over the limit after the retention pass, the oldest remaining sessions are archived as well until they fit, even if they are newer than `retention_days`. Units are `KB`, `MB` and `GB`. Archived files stay on disk in quarantine for 30 days, so the space is freed only after that (or at once with `--delete`).
+`budget_bytes` (or `run --budget SIZE`) limits the total size of the enabled providers' logs. When they are still over the limit after the retention pass, the oldest remaining sessions are archived as well until they fit, even if they are newer than `retention_days`. Units are `KB`, `MB` and `GB`. Archived files stay on disk in quarantine for 30 days, so the space is freed only after that (or at once with `--delete`). Logs that `quarantine restore` put back are not selected for 30 days and do not count toward the limit, so they do not push newer sessions out.
 
 `run` and `doctor` name sections and keys in `config.toml` that have no effect, such as a misspelled provider name.
 
