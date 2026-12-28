@@ -130,3 +130,34 @@ test("restore force resolves a parent file-versus-directory collision", async ()
   assert.equal(result.restored, 1);
   assert.equal(readFileSync(join(sessions, "session", "nested.jsonl"), "utf8"), "archived");
 });
+
+test("quarantine keeps even a late archive for 30 full days", async () => {
+  const quarantineRoot = await tempRoot();
+  const date = "2026-06-01";
+  const log = await seed(quarantineRoot, date, "late.jsonl", "late");
+  // A log moved at 23:30 is only 29 days and 30 minutes old here.
+  const now = new Date("2026-07-01T00:00:00");
+  assert.equal(quarantineExpiresInDays(date, now), 1);
+  for (const dryRun of [true, false]) {
+    assert.equal((await pruneQuarantine({ quarantineRoot, now, dryRun })).removed, 0);
+    assert.ok(existsSync(log));
+  }
+  const after = new Date("2026-07-02T00:00:00");
+  assert.equal((await pruneQuarantine({ quarantineRoot, now: after })).removed, 1);
+  assert.ok(!existsSync(log));
+});
+
+test("quarantine ignores directories with impossible dates", async () => {
+  const quarantineRoot = await tempRoot();
+  for (const date of ["2025-02-29", "2025-13-01"]) {
+    await seed(quarantineRoot, date, "keep.jsonl", "keep");
+  }
+  const now = new Date("2026-07-01T00:00:00");
+  assert.equal((await pruneQuarantine({ quarantineRoot, now })).removed, 0);
+  assert.deepEqual(await listQuarantineBatches({ quarantineRoot }), []);
+});
+
+test("list JSON marks a disabled provider as not cleaned", () => {
+  const rows = [{ provider: "codex", enabled: false, detected: true, size: 1 }];
+  assert.equal(formatListJson(rows, 60).providers[0].policy.cleaned_by_ai_log_clean, false);
+});

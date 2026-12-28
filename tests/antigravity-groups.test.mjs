@@ -11,6 +11,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -154,4 +155,42 @@ test("run --max-deletes never stops in the middle of a SQLite group", async (t) 
   assert.equal(r2.code, 0, r2.err);
   const left2 = ["c2.db", "c2.db-shm", "c2.db-wal"].map((n) => existsSync(join(conversations, n)));
   assert.deepEqual(left2, [false, false, false], "a cap that fits the group moves it whole");
+});
+
+test("excluding one SQLite file protects the whole group before retention and budget", async (t) => {
+  const { home, conversations } = await makeHome(t);
+  await fs.mkdir(join(home, ".ai-log-clean"));
+  await fs.writeFile(join(home, ".ai-log-clean", "config.toml"),
+    '[providers.antigravity]\nexclude_files = ["conversations/keep.db-wal"]\n');
+  const group = ["keep.db", "keep.db-shm", "keep.db-wal"];
+  for (const name of [...group, "other.db"]) await writeAged(join(conversations, name), "x", 90);
+  const plan = cli(home, ["run", "--dry-run", "--json"]);
+  assert.equal(JSON.parse(plan.out).totals.files, 1);
+  const result = cli(home, ["run", "--budget", "0", "--delete", "--json"]);
+  assert.equal(result.code, 0, result.err);
+  assert.equal(JSON.parse(result.out).budget.total_bytes, 1);
+  assert.deepEqual((await fs.readdir(conversations)).sort(), group);
+});
+
+test("antigravity scan: incomplete metadata cannot make a whole session eligible", async (t) => {
+  const { home, conversations } = await makeHome(t);
+  const brain = join(dirname(conversations), "brain", "example");
+  await fs.mkdir(brain, { recursive: true });
+  await writeAged(join(brain, "old.jsonl"), "old", 90);
+  await writeAged(join(conversations, "a.db"), "db", 90);
+  await writeAged(join(conversations, "other.db"), "other", 90);
+  const busy = [join(brain, "new.jsonl"), join(conversations, "a.db-wal")];
+  for (const path of busy) await writeAged(path, "new", 1);
+  const stat = fs.stat;
+  t.mock.method(fs, "stat", async (path, ...args) => {
+    if (busy.includes(path)) throw Object.assign(new Error("busy"), { code: "EACCES" });
+    return stat(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const found = await withHome(home, async () => {
+    const provider = await import("../src/providers/antigravity.mjs");
+    return provider.scan(new Date(Date.now() - 60 * DAY));
+  });
+  assert.deepEqual(found.map((c) => basename(c.path)), ["other.db"]);
 });

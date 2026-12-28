@@ -10,7 +10,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -86,6 +86,7 @@ for (const args of [
   ["quarantine", "restore", "2026-07-10", "--force=false"],
   ["quarantine", "restore", "2026-07-10", "2026-07-11"],
   ["quarantine", "prune", "2026-07-10"],
+  ["quarantine", "prune", "--provider", "codex"],
   ["list", "--jsn"],
   ["list", "--json=false"],
   ["status", "--jsn"],
@@ -248,4 +249,53 @@ test("quarantine restore: names an unknown date, and says how to keep old logs l
   assert.equal(existsSync(log), true, "a job without a pinned value follows config.toml");
   assert.equal(cli(["run", "--provider", "codex", "--retention-days", "60"], { home: h }).code, 0);
   assert.equal(existsSync(log), false, "a pinned value wins over config.toml");
+});
+
+test("quarantine restores a Copilot session's process log inside that session", () => {
+  const h = homeWithOldLogs("copilot-restore", 1);
+  const session = join(h, ".copilot", "session-state", "example");
+  mkdirSync(session, { recursive: true });
+  const log = join(session, "process-0.log");
+  writeFileSync(log, "synthetic session");
+  const old = new Date("2020-01-01T00:00:00Z");
+  utimesSync(log, old, old);
+  assert.equal(cli(["run", "--provider", "copilot"], { home: h }).code, 0);
+  assert.ok(!existsSync(log));
+  const date = cli(["quarantine", "list"], { home: h }).out.slice(0, 10);
+  assert.equal(cli(["quarantine", "restore", date], { home: h }).code, 0);
+  assert.ok(existsSync(log));
+  assert.ok(existsSync(join(h, ".copilot", "logs", "process-0.log")));
+});
+
+test("quarantine keeps separate Copilot roots even with identical relative paths", () => {
+  const h = join(home, "copilot-both");
+  const files = ["logs", "session-state"].map(root => join(h, ".copilot", root, "example", "process-1.log"));
+  const old = new Date("2020-01-01T00:00:00Z");
+  for (const [i, file] of files.entries()) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, "original " + i);
+    utimesSync(file, old, old);
+  }
+  assert.equal(cli(["run", "--provider", "copilot"], { home: h }).code, 0);
+  for (const file of files) assert.ok(!existsSync(file));
+  const list = cli(["quarantine", "list"], { home: h }).out;
+  assert.equal(list.match(/copilot/g)?.length, 1);
+  const args = ["quarantine", "restore", list.slice(0, 10), "--provider", "copilot"];
+  assert.match(cli([...args, "--dry-run"], { home: h }).out, /Would restore 2 file/);
+  assert.equal(cli(args, { home: h }).code, 0);
+  for (const [i, file] of files.entries()) assert.equal(readFileSync(file, "utf8"), "original " + i);
+});
+
+test("quarantine leaves an ambiguous legacy Copilot log in place", () => {
+  const h = join(home, "copilot-legacy");
+  const file = join(h, ".ai-log-clean", "quarantine", "2026-01-01", "copilot", "example", "process-0.log");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, "legacy");
+  mkdirSync(join(h, ".copilot", "logs", "example"), { recursive: true });
+  for (const option of ["--dry-run", "--force"]) {
+    const result = cli(["quarantine", "restore", "2026-01-01", option], { home: h });
+    assert.equal(result.code, 1);
+    assert.match(result.out, /ambiguous-copilot-root/);
+    assert.equal(readFileSync(file, "utf8"), "legacy");
+  }
 });
