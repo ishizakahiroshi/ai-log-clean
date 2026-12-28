@@ -289,6 +289,14 @@ test("applyExcludeFiles: drops matching relative paths", () => {
   assert.equal(applyExcludeFiles(candidates, undefined).length, 2);
 });
 
+test("applyExcludeFiles: keep the session containing an excluded file", () => {
+  const root = join(tmpdir(), "synthetic-sessions");
+  const session = (id) => ({ root, path: join(root, "project", id), kind: "directory" });
+  const other = session("abc2");
+  const kept = applyExcludeFiles([session("abc"), other], ["project/abc/sub/keep.jsonl"]);
+  assert.deepEqual(kept, [other]);
+});
+
 test("isValidAt / normalizeAt: 24h clock bounds", () => {
   assert.equal(isValidAt("12:00"), true);
   assert.equal(isValidAt("0:00"), true);
