@@ -111,20 +111,20 @@ export async function assertWithinProviderRoot(source, sourceRoot) {
 
 /**
  * Walk a directory recursively and yield absolute file paths.
- * Errors (permission denied, vanished entries) are skipped silently so a
- * single bad subtree does not derail a full run.
+ * Skip unreadable subtrees, letting callers count failures when needed.
  */
-export async function* walkFiles(dir) {
+export async function* walkFiles(dir, onError) {
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true });
-  } catch {
+  } catch (err) {
+    onError?.(err);
     return;
   }
   for (const e of entries) {
     const full = join(dir, e.name);
     if (e.isDirectory()) {
-      yield* walkFiles(full);
+      yield* walkFiles(full, onError);
     } else if (e.isFile()) {
       yield full;
     }
@@ -165,19 +165,21 @@ export async function dirStats(dir) {
   let size = 0;
   let latest = 0;
   let oldest = Infinity;
-  for await (const f of walkFiles(dir)) {
+  let complete = true;
+  for await (const f of walkFiles(dir, () => { complete = false; })) {
     try {
       const s = await stat(f);
       size += s.size;
       if (s.mtimeMs > latest) latest = s.mtimeMs;
       if (s.mtimeMs < oldest) oldest = s.mtimeMs;
     } catch {
-      // file vanished between readdir and stat — ignore
+      complete = false;
     }
   }
   return {
     size,
-    latest: latest ? new Date(latest) : undefined,
+    // A missed file may be the newest one. Never act on a partial scan.
+    latest: complete && latest ? new Date(latest) : undefined,
     oldest: Number.isFinite(oldest) ? new Date(oldest) : undefined,
   };
 }
@@ -325,16 +327,18 @@ async function renameDirectory(from, to) {
 }
 
 /** rename would replace an existing file; a hard link never does. */
-async function linkOrRename(from, to) {
+export async function linkOrRename(from, to) {
   try {
     await link(from, to);
+    return "linked";
   } catch (err) {
-    if (err?.code === "EEXIST") throw err;
+    if (err?.code === "EEXIST" || err?.code === "EXDEV") throw err;
     // No hard links on this volume (exFAT, for example): create the name,
     // which fails when it exists, and replace that empty file.
     await (await open(to, "wx", 0o600)).close();
     try {
       await rename(from, to);
+      return "renamed";
     } catch (renameErr) {
       await rm(to, { force: true });
       throw renameErr;

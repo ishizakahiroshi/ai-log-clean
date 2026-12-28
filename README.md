@@ -70,7 +70,8 @@ You can disable any provider or set per-provider retention in `~/.ai-log-clean/c
 
 This tool deletes files for a living, so the default is conservative.
 
-- **Default is archive-only.** Files past their retention are moved into `~/.ai-log-clean/quarantine/<YYYY-MM-DD>/` (directory layout preserved; no compression). Quarantine entries older than 30 days are removed at the start of each non-dry-run.
+- **Default is archive-only.** Files past their retention are moved into `~/.ai-log-clean/quarantine/<YYYY-MM-DD>/` (directory layout preserved, no compression). A batch expires 30 full days after the end of the local day it was archived. Cleanup removes expired batches at the start of each non-dry-run. `quarantine prune` operates on entire dates and rejects `--provider`.
+- **Copilot restore.** New batches keep logs and session folders separate under `copilot.logs` and `copilot.session-state`. Restore both with `--provider copilot`. In old batches, a nested `process-*.log` may belong to either folder. If you see `ambiguous-copilot-root`, the file is still in quarantine. Copy it to its original folder before the batch expires.
 - **Undo via quarantine.** `quarantine list` shows each batch's remaining retention; `quarantine prune --dry-run` previews expired-batch cleanup. `quarantine restore <YYYY-MM-DD>` skips existing destinations unless explicit `--force` is given. Prefer `restore --dry-run` first.
 - **Real deletion requires `--delete`.** Pass it on the CLI, or set `defaults.delete = true` in `config.toml`.
 - **`--dry-run` prints the plan** without touching anything.

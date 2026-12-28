@@ -499,3 +499,61 @@ test("cross-device archive: a new directory held for a moment is still put in pl
   assert.equal(await fs.readFile(join(await f.archive(), "a.jsonl"), "utf8"), "first");
   assert.equal(refused, 2);
 });
+
+test("restore dry-run reports a blocking parent just like restore", async (t) => {
+  const f = await fixture(t, join("blocked", "session.jsonl"));
+  await fs.mkdir(f.providerRoot);
+  const blocker = join(f.providerRoot, "blocked");
+  await fs.writeFile(blocker, "existing");
+  for (const dryRun of [true, false]) {
+    const r = await restoreFromQuarantine({ ...f.opts, dryRun });
+    assert.deepEqual([r.restored, r.failed], [0, 1]);
+    assert.equal(await fs.readFile(blocker, "utf8"), "existing");
+  }
+});
+
+test("restore leaves other providers and unfinished copies alone", async (t) => {
+  const f = await fixture(t);
+  const day = join(f.opts.quarantineRoot, date);
+  const untouched = ["grok", ".alc-partial-test"];
+  for (const name of untouched) await fs.mkdir(join(day, name));
+  await restoreFromQuarantine({ ...f.opts, provider: "codex" });
+  assert.deepEqual((await fs.readdir(day)).sort(), untouched.sort());
+});
+
+test("restore counts a directory it cannot read and continues", async (t) => {
+  const f = await fixture(t, join("busy", "session.jsonl"));
+  await fs.writeFile(join(dirname(dirname(f.source)), "other.jsonl"), "other");
+  const readdir = fs.readdir;
+  t.mock.method(fs, "readdir", async (path, ...args) => {
+    if (path === dirname(f.source)) throw Object.assign(new Error("busy"), { code: "EACCES" });
+    return readdir(path, ...args);
+  });
+  syncBuiltinESMExports();
+  const r = await restoreFromQuarantine(f.opts);
+  assert.deepEqual([r.restored, r.failed, r.reasons], [1, 1, { EACCES: 1 }]);
+  assert.equal(await fs.readFile(f.source, "utf8"), "synthetic archived log");
+});
+
+test("restore without --force works on volumes without hard links", async (t) => {
+  const f = await fixture(t);
+  t.mock.method(fs, "link", async () => {
+    throw Object.assign(new Error("synthetic volume"), { code: "EPERM" });
+  });
+  syncBuiltinESMExports();
+  const r = await restoreFromQuarantine(f.opts);
+  assert.equal(r.restored, 1);
+  assert.equal(await fs.readFile(join(f.providerRoot, "session.jsonl"), "utf8"), "synthetic archived log");
+  await assert.rejects(fs.stat(f.source), { code: "ENOENT" });
+});
+
+test("restore retry after an interrupted unlink moves the log only once", async (t) => {
+  const f = await fixture(t);
+  await fs.mkdir(f.providerRoot);
+  const dest = join(f.providerRoot, "session.jsonl");
+  await fs.link(f.source, dest);
+  const first = await restoreFromQuarantine({ ...f.opts, force: true });
+  const retry = await restoreFromQuarantine({ ...f.opts, force: true });
+  assert.deepEqual([first.restored, retry.restored], [1, 0]);
+  assert.equal(await fs.readFile(dest, "utf8"), "synthetic archived log");
+});
