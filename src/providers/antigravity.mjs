@@ -74,11 +74,15 @@ async function scanConversationGroups(cutoff, out) {
   const root = rootDir();
   /** @type {Map<string, { files: { path: string, size: number, mtime: Date }[], maxMs: number }>} */
   const groups = new Map();
+  const unreadable = new Set();
   for await (const f of walkFiles(conversationsDir())) {
     const key = conversationGroupKey(f);
     if (!key) continue;
     const s = await safeStat(f);
-    if (!s) continue;
+    if (!s) {
+      unreadable.add(key);
+      continue;
+    }
     let g = groups.get(key);
     if (!g) {
       g = { files: [], maxMs: 0 };
@@ -89,7 +93,7 @@ async function scanConversationGroups(cutoff, out) {
     if (ms > g.maxMs) g.maxMs = ms;
   }
   for (const [key, g] of groups) {
-    if (g.maxMs < cutoff.getTime()) {
+    if (!unreadable.has(key) && g.maxMs < cutoff.getTime()) {
       // Every member carries the group's newest time and a shared groupKey so
       // budget selection and the --max-deletes cap in `run` handle the group
       // as one unit (even when the caller re-filters by lastWriteTime). The

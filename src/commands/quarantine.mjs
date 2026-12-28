@@ -10,13 +10,14 @@
  */
 
 import { parseArgs } from "node:util";
-import { readdir, stat, lstat, mkdir, mkdtemp, rename, link, rm, rmdir, cp } from "node:fs/promises";
+import { readdir, stat, lstat, mkdir, mkdtemp, rename, rm, rmdir, cp } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, relative, dirname, basename, isAbsolute } from "node:path";
 
 import { QUARANTINE_DIR, PROVIDERS } from "../config.mjs";
 import {
   PARTIAL_PREFIX,
+  linkOrRename,
   walkFiles,
   formatSize,
   assertNoLinksBelowRoot,
@@ -24,7 +25,10 @@ import {
   PathBoundaryError,
 } from "../utils/fs.mjs";
 import {
-  QUARANTINE_RETENTION_DAYS,
+  COPILOT_LOGS,
+  COPILOT_SESSIONS,
+  archiveProvider,
+  isQuarantineDate,
   pruneQuarantine,
   quarantineExpiresInDays,
 } from "../utils/quarantine.mjs";
@@ -37,8 +41,6 @@ import * as opencode from "../providers/opencode.mjs";
 import * as grok from "../providers/grok.mjs";
 import * as antigravity from "../providers/antigravity.mjs";
 import * as manyAiCli from "../providers/many-ai-cli.mjs";
-
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const USAGE = `\
 Usage:
@@ -62,10 +64,18 @@ export function defaultProviderRoots() {
     grok: grok.sessionsDir(),
     antigravity: antigravity.rootDir(),
     many_ai_cli: manyAiCli.sessionsDir(),
-    // copilot: process-*.log files use logsDir; everything else session-state
+    [COPILOT_LOGS]: copilot.logsDir(),
+    [COPILOT_SESSIONS]: copilot.sessionStateDir(),
+    // Legacy batches did not record the root. Never infer it from folders
+    // that may have been created or removed since the files were archived.
     copilot: (rel) => {
-      const base = basename(String(rel).replace(/\\/g, "/"));
-      if (/^process-.*\.log$/i.test(base)) return copilot.logsDir();
+      const path = String(rel).replace(/\\/g, "/");
+      if (/^process-.*\.log$/i.test(basename(path))) {
+        if (path.includes("/")) {
+          throw restoreRootError("legacy Copilot log has no recorded root", "ambiguous-copilot-root");
+        }
+        return copilot.logsDir();
+      }
       return copilot.sessionStateDir();
     },
     // opencode: .json under session_diff; .log (and other) under log/
@@ -129,7 +139,8 @@ export async function summarizeDateBatch(dateDir) {
 
   for (const e of entries) {
     if (!e.isDirectory() || e.name.startsWith(PARTIAL_PREFIX)) continue;
-    providers.push(e.name);
+    const provider = archiveProvider(e.name);
+    if (!providers.includes(provider)) providers.push(provider);
     const providerDir = join(dateDir, e.name);
     for await (const f of walkFiles(providerDir)) {
       items += 1;
@@ -164,7 +175,7 @@ export async function listQuarantineBatches(opts = {}) {
   }
 
   const dateDirs = entries
-    .filter((e) => e.isDirectory() && DATE_RE.test(e.name))
+    .filter((e) => e.isDirectory() && isQuarantineDate(e.name))
     .map((e) => e.name)
     .sort()
     .reverse();
@@ -216,8 +227,11 @@ async function moveBack(source, dest, sourceRoot, force = false) {
 
 async function moveBackPrepared(source, dest, sourceRoot, force) {
   try {
-    if (force) await rename(source, dest);
-    else await installWithoutOverwrite(source, dest);
+    if (!force) await installWithoutOverwrite(source, dest);
+    // An interrupted restore may leave two names for the same file.
+    // A plain rename would succeed without removing the quarantine name.
+    else if ((await lstat(source)).nlink > 1) await installRestoredPath(source, dest, true);
+    else await rename(source, dest);
   } catch (err) {
     if (err && /** @type {{ code?: string }} */ (err).code === "EXDEV") {
       // Copy to a private sibling first. A failed copy must neither leave a
@@ -252,8 +266,7 @@ async function moveBackPrepared(source, dest, sourceRoot, force) {
  * created after preflight. EXDEV is handled by staging on that volume. */
 async function installWithoutOverwrite(source, dest) {
   if (!(await lstat(source)).isFile()) throw new Error("restore source is not a regular file");
-  await link(source, dest);
-  await rm(source, { force: true });
+  if (await linkOrRename(source, dest) === "linked") await rm(source, { force: true });
 }
 
 /** Keep an existing forced target available until replacement succeeds. */
@@ -295,9 +308,8 @@ function failureReason(err) {
   return "error";
 }
 
-/** Ensure a file-vs-directory collision in a destination parent is handled
- * only for an explicit forced restore. */
-async function ensureDestinationParent(dir, force) {
+/** Check parent collisions without creating directories during a dry run. */
+async function checkDestinationParent(dir, force) {
   let current = dir;
   while (!existsSync(current)) {
     const parent = dirname(current);
@@ -305,19 +317,22 @@ async function ensureDestinationParent(dir, force) {
     current = parent;
   }
 
+  if (!existsSync(current) || (await stat(current)).isDirectory()) return null;
+  if (!force) throw new Error("destination parent is not a directory");
+  return current;
+}
+
+async function ensureDestinationParent(dir, force) {
+  const current = await checkDestinationParent(dir, force);
   let backup = null;
-  if (existsSync(current)) {
-    const s = await stat(current);
-    if (!s.isDirectory()) {
-      if (!force) throw new Error("destination parent is not a directory");
-      const backupDir = await mkdtemp(join(dirname(current), ".alc-parent-"));
-      backup = { backupDir, payload: join(backupDir, "payload"), original: current, dir };
-      try {
-        await rename(current, backup.payload);
-      } catch (err) {
-        await rmdir(backupDir);
-        throw err;
-      }
+  if (current) {
+    const backupDir = await mkdtemp(join(dirname(current), ".alc-parent-"));
+    backup = { backupDir, payload: join(backupDir, "payload"), original: current, dir };
+    try {
+      await rename(current, backup.payload);
+    } catch (err) {
+      await rmdir(backupDir);
+      throw err;
     }
   }
   try {
@@ -400,7 +415,7 @@ export async function restoreFromQuarantine(opts) {
   const force = Boolean(opts.force);
   const providerRoots = opts.providerRoots ?? defaultProviderRoots();
 
-  if (!DATE_RE.test(date)) {
+  if (!isQuarantineDate(date)) {
     throw new Error(`date must be YYYY-MM-DD (got ${JSON.stringify(date)})`);
   }
 
@@ -412,8 +427,8 @@ export async function restoreFromQuarantine(opts) {
   let entries;
   try {
     entries = await readdir(dateDir, { withFileTypes: true });
-  } catch {
-    return { restored: 0, skipped: 0, failed: 0, bytes: 0, dryRun };
+  } catch (err) {
+    return { restored: 0, skipped: 0, failed: 1, bytes: 0, dryRun, reasons: { [failureReason(err)]: 1 } };
   }
 
   let restored = 0;
@@ -429,11 +444,13 @@ export async function restoreFromQuarantine(opts) {
 
   for (const e of entries) {
     if (!e.isDirectory() || e.name.startsWith(PARTIAL_PREFIX)) continue;
-    const provider = e.name;
+    const provider = archiveProvider(e.name);
     if (onlyProvider && provider !== onlyProvider) continue;
 
-    const providerDir = join(dateDir, provider);
-    for await (const source of walkFiles(providerDir)) {
+    const providerDir = join(dateDir, e.name);
+    const rootKey = Object.hasOwn(providerRoots, e.name) ? e.name : provider;
+    const before = restored;
+    for await (const source of walkFiles(providerDir, (err) => fail(failureReason(err)))) {
       const rel = relative(providerDir, source);
       if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
         fail("escape");
@@ -442,7 +459,7 @@ export async function restoreFromQuarantine(opts) {
 
       let sourceRoot;
       try {
-        sourceRoot = resolveProviderSourceRoot(provider, rel, providerRoots);
+        sourceRoot = resolveProviderSourceRoot(rootKey, rel, providerRoots);
       } catch (err) {
         fail(typeof err?.reason === "string" ? err.reason : failureReason(err));
         continue;
@@ -481,14 +498,9 @@ export async function restoreFromQuarantine(opts) {
         continue;
       }
 
-      if (dryRun) {
-        restored += 1;
-        bytes += size;
-        continue;
-      }
-
       try {
-        await moveBack(source, dest, sourceRoot, force);
+        if (dryRun) await checkDestinationParent(dirname(dest), force);
+        else await moveBack(source, dest, sourceRoot, force);
         restored += 1;
         bytes += size;
       } catch (err) {
@@ -496,13 +508,11 @@ export async function restoreFromQuarantine(opts) {
         else fail(failureReason(err));
       }
     }
+    if (!dryRun && restored > before) await pruneEmptyDirs(providerDir);
   }
 
-  if (!dryRun && restored > 0) {
-    await pruneEmptyDirs(dateDir);
-    // If the date dir is now empty it was removed; if quarantine root has only
-    // empty shells, leave parent quarantineRoot alone (other dates may exist).
-  }
+  // Never walk unselected providers or unfinished copies during cleanup.
+  if (!dryRun && restored > 0) await rmdir(dateDir).catch(() => {});
 
   return { restored, skipped, failed, bytes, dryRun, reasons };
 }
@@ -571,6 +581,10 @@ export async function run(argv) {
   }
 
   if (action === "prune") {
+    if (values.provider !== undefined) {
+      process.stderr.write(`prune removes whole batches and does not accept --provider\n${USAGE}`);
+      return 2;
+    }
     const result = await pruneQuarantine({
       quarantineRoot: QUARANTINE_DIR,
       dryRun: Boolean(values["dry-run"]),
@@ -586,7 +600,7 @@ export async function run(argv) {
       process.stderr.write(`restore requires <YYYY-MM-DD>\n${USAGE}`);
       return 2;
     }
-    if (!DATE_RE.test(date)) {
+    if (!isQuarantineDate(date)) {
       process.stderr.write(`date must be YYYY-MM-DD (got ${JSON.stringify(date)})\n`);
       return 2;
     }

@@ -38,7 +38,7 @@ import { formatProviderError } from "../utils/errors.mjs";
 import { printDivider, isPrettyStdout } from "../utils/output.mjs";
 import { writeLastRun } from "../utils/last-run.mjs";
 import { appendHistory } from "../utils/last-run.mjs";
-import { QUARANTINE_RETENTION_DAYS, pruneQuarantine } from "../utils/quarantine.mjs";
+import { QUARANTINE_RETENTION_DAYS, archiveFolder, pruneQuarantine } from "../utils/quarantine.mjs";
 import { parseCliInteger } from "../utils/cli-integer.mjs";
 import {
   budgetCandidateKey,
@@ -51,14 +51,21 @@ import {
  * Drop candidates whose path (relative to their source root) matches an
  * entry in the provider's `exclude_files` list. Matching is by exact
  * relative path with `\` normalized to `/`, so config stays portable.
+ * Protect the entire removal unit if it contains an excluded file.
  */
 export function applyExcludeFiles(candidates, excludeFiles) {
   if (!excludeFiles || excludeFiles.length === 0) return candidates;
-  const excluded = new Set(excludeFiles.map((e) => String(e).replace(/\\/g, "/")));
-  return candidates.filter((c) => {
+  const paths = excludeFiles.map((e) => String(e).replace(/\\/g, "/"));
+  const excluded = new Set(paths);
+  const groups = new Set();
+  const kept = candidates.filter((c) => {
     const rel = relative(c.root, c.path).replace(/\\/g, "/");
-    return !excluded.has(rel);
+    const contains = c.kind === "directory" && paths.some((p) => p.startsWith(rel + "/"));
+    if (!excluded.has(rel) && !contains) return true;
+    if (c.groupKey) groups.add(c.groupKey);
+    return false;
   });
+  return groups.size ? kept.filter((c) => !groups.has(c.groupKey)) : kept;
 }
 
 /**
@@ -366,7 +373,7 @@ export async function run(argv) {
                 await moveToQuarantine({
                   source: c.path,
                   sourceRoot: c.root,
-                  provider,
+                  provider: archiveFolder(provider, c.kind),
                   quarantineRoot: QUARANTINE_DIR,
                   today,
                 });

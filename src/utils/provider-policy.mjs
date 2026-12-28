@@ -5,7 +5,7 @@ export function providerPolicy({ provider, enabled, retentionDays, claudeSetting
     return {
       managed_by: "ai_log_clean",
       retention_days: retentionDays,
-      cleaned_by_ai_log_clean: true,
+      cleaned_by_ai_log_clean: enabled,
     };
   }
 

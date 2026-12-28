@@ -68,7 +68,8 @@ provider 単位の有効/無効・retention 上書きは `~/.ai-log-clean/config
 
 ファイルを消すツールなので、既定は保守的にしてあります。
 
-- **既定はアーカイブのみ。** retention を超えたものは `~/.ai-log-clean/quarantine/<YYYY-MM-DD>/` にディレクトリ構造ごと退避します（圧縮なし）。quarantine は dry-run 以外の実行開始時に 30 日超を掃除します。
+- **既定はアーカイブのみ。** 保持期間を超えたものは `~/.ai-log-clean/quarantine/<YYYY-MM-DD>/` にディレクトリ構造ごと退避します（圧縮なし）。現地時間で退避日の翌日午前0時から満30日が過ぎると、次の通常実行の冒頭にその日付の分を削除します。`quarantine prune` は日付単位で削除するため、`--provider` は受け付けません。
+- **Copilot の復元。** 新たに退避するログとセッションは `copilot.logs` と `copilot.session-state` に分けて保存します。`--provider copilot` で両方を復元できます。古い退避分で、サブフォルダー内の `process-*.log` の元の場所を特定できないときは、`ambiguous-copilot-root` と表示してファイルを退避先に残します。保持期限が切れる前に、元の場所を確認してコピーしてください。
 - **quarantine から戻せる。** `quarantine list` では残り保持日数を表示し、`quarantine prune --dry-run` で期限切れ batch の掃除を確認できます。`quarantine restore <YYYY-MM-DD>` は既存の戻り先を skip しますが、明示した `--force` 時だけ上書きします。まず `restore --dry-run` を推奨します。
 - **実削除は `--delete` 明示時のみ。** CLI で渡すか、`config.toml` の `defaults.delete = true` で常時 ON にできます。
 - **`--dry-run` は計画だけ表示**して何も触りません。
